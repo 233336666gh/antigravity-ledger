@@ -149,7 +149,7 @@ struct Dashboard: View {
                     .panel(12)
                 }
             }
-            if let error = store.snapshot.error ?? store.snapshot.warnings.first {
+            if let error = store.snapshot.error ?? store.snapshot.warnings.first ?? store.hookError {
                 Label(error,systemImage:"exclamationmark.triangle").foregroundStyle(.orange).frame(maxWidth:.infinity,alignment:.leading)
             }
             if report.all.missing > 0 {
@@ -180,7 +180,7 @@ struct Dashboard: View {
                     ScrollView {
                         LazyVStack(spacing:0) {
                             ForEach(visible) { row in
-                                let acc = prefs.accountSummary(for: row.chat)
+                                let acc = prefs.accountSummary(for: row.chat, events: store.accountEvents)
                                 ChatRow(row:row,prefs:prefs,accountLabel:acc,availableAccounts:store.availableAccounts,
                                         onAssignAccount:{ store.assignConversation(row.id, to: $0) }) { sheet = .detail(row) }
                                 if row.id != visible.last?.id || (hidden && !expanded) { Divider().padding(.horizontal,20).opacity(0.6) }
@@ -259,6 +259,13 @@ struct Dashboard: View {
                         newAccountName = ""
                         addingAccount = true
                     }
+                    Divider()
+                    if store.hookInstalled {
+                        Text("✓ 自动追踪钩子已启用（PreInvocation）")
+                        Button("停用账号追踪钩子") { store.uninstallAccountHook() }
+                    } else {
+                        Button("启用账号追踪钩子（精确记录每次调用）") { store.installAccountHook() }
+                    }
                 } label: {
                     Label(store.accountFilter.label, systemImage: store.accountFilter == .all ? "person.crop.circle" : "person.crop.circle.fill")
                         .labelStyle(.titleAndIcon)
@@ -293,7 +300,7 @@ struct Dashboard: View {
             case .update: UpdateView(store:store)
             case .detail(let row):
                 Details(row:row,prefs:prefs,scope:store.scope,
-                        accountLabel:prefs.accountSummary(for: row.chat),
+                        accountLabel:prefs.accountSummary(for: row.chat, events: store.accountEvents),
                         availableAccounts:store.availableAccounts,
                         onAssignAccount:{ store.assignConversation(row.id, to: $0) })
             }

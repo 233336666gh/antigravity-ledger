@@ -66,6 +66,63 @@ func hex(_ values: [UInt8]) -> String { values.map { String(format:"%02x",$0) }.
         check(AccountReader.parseAuthStatus(Data(#"{"email":"alice@example.com","name":"Alice","apiKey":"secret-key"}"#.utf8)) == "alice@example.com","parse auth status prefers email and ignores key")
         check(AccountReader.parseAuthStatus(Data(#"{"email":"  ","name":"Bob"}"#.utf8)) == "Bob","parse auth status falls back to name")
         check(AccountReader.parseAuthStatus(Data("not json".utf8)) == nil,"parse auth status rejects invalid json")
+        check(AccountReader.parseAppStorage(Data(#"{"agy.onboarding.lastLoginUsername":"live@example.com"}"#.utf8)) == "live@example.com","parse live app_storage username")
+        check(AccountReader.parseAppStorage(Data(#"{"agy.onboarding.lastLoginUsername":"  "}"#.utf8)) == nil && AccountReader.parseAppStorage(Data("{}".utf8)) == nil,"parse app_storage rejects empty or missing")
+        let mockHome = FileManager.default.temporaryDirectory.appendingPathComponent("ledger-hook-test-" + UUID().uuidString)
+        let mockConfig = mockHome.appendingPathComponent(".gemini/config")
+        let mockStorageDir = mockHome.appendingPathComponent("Library/Application Support/Antigravity")
+        try FileManager.default.createDirectory(at: mockConfig, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: mockStorageDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: mockHome) }
+        let existingHooks = Data(#"{"other-hook":{"enabled":true,"PreToolUse":[]}}"#.utf8)
+        try existingHooks.write(to: AccountHook.hooksJSONURL(home: mockHome))
+        try AccountHook.install(home: mockHome)
+        check(AccountHook.isInstalled(home: mockHome),"hook installed and detected")
+        let mergedHooks = try JSONSerialization.jsonObject(with: Data(contentsOf: AccountHook.hooksJSONURL(home: mockHome))) as! [String: Any]
+        check(mergedHooks["other-hook"] != nil && mergedHooks[AccountHook.hookName] != nil,"hook install preserves existing hooks")
+        try Data(#"{"agy.onboarding.lastLoginUsername":"hooked@example.com"}"#.utf8).write(to: mockStorageDir.appendingPathComponent("app_storage.json"))
+        let hookProc = Process(), inPipe = Pipe(), outPipe = Pipe()
+        hookProc.executableURL = URL(fileURLWithPath: "/bin/sh")
+        hookProc.arguments = [AccountHook.scriptURL(home: mockHome).path]
+        hookProc.environment = ["HOME": mockHome.path, "PATH": "/usr/bin:/bin"]
+        hookProc.standardInput = inPipe
+        hookProc.standardOutput = outPipe
+        hookProc.standardError = FileHandle.nullDevice
+        try hookProc.run()
+        inPipe.fileHandleForWriting.write(Data(#"{"conversationId":"conv-xyz","initialNumSteps":12,"invocationNum":0}"#.utf8))
+        try inPipe.fileHandleForWriting.close()
+        let hookOut = outPipe.fileHandleForReading.readDataToEndOfFile()
+        hookProc.waitUntilExit()
+        check(hookProc.terminationStatus == 0 && String(decoding: hookOut, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == "{}","hook script exits 0 with empty JSON")
+        let loggedEvents = AccountEventIndex.load(from: AccountHook.eventsURL(home: mockHome))
+        check(loggedEvents.accounts == ["hooked@example.com"],"hook script writes event JSONL")
+        let matchedHookCall = Call(id:"conv-xyz/14",source:"conv-xyz",agent:"主对话",time:Date().addingTimeInterval(10),model:"Gemini 4 Hydrogen",tokens:Tokens(input:1))
+        check(loggedEvents.account(for: matchedHookCall, conversationID: "conv-xyz") == "hooked@example.com","logged hook event matches call")
+        try AccountHook.uninstall(home: mockHome)
+        check(!AccountHook.isInstalled(home: mockHome),"hook uninstall removes script and entry")
+        let afterUninstall = try JSONSerialization.jsonObject(with: Data(contentsOf: AccountHook.hooksJSONURL(home: mockHome))) as! [String: Any]
+        check(afterUninstall["other-hook"] != nil && afterUninstall[AccountHook.hookName] == nil,"hook uninstall preserves existing hooks")
+        let baseTS = Int64(time.timeIntervalSince1970)
+        let evIndex = AccountEventIndex(events: [
+            AccountEvent(ts: baseTS, conversationId: "parent", stepFrom: 0, account: "a@example.com"),
+            AccountEvent(ts: baseTS + 120, conversationId: "parent", stepFrom: 10, account: "b@example.com")
+        ])
+        let earlyCall = Call(id:"parent/2",source:"parent",agent:"主对话",time:Date(timeIntervalSince1970: Double(baseTS - 60)),model:"m",tokens:Tokens(input:1))
+        let midA = Call(id:"parent/5",source:"parent",agent:"主对话",time:Date(timeIntervalSince1970: Double(baseTS + 10)),model:"m",tokens:Tokens(input:1))
+        let midB = Call(id:"parent/12",source:"parent",agent:"主对话",time:Date(timeIntervalSince1970: Double(baseTS + 130)),model:"m",tokens:Tokens(input:1))
+        let subSafe = Call(id:"sub1/0",source:"sub1",agent:"子任务",time:Date(timeIntervalSince1970: Double(baseTS + 30)),model:"m",tokens:Tokens(input:1))
+        let subAmbiguous = Call(id:"sub2/0",source:"sub2",agent:"子任务",time:Date(timeIntervalSince1970: Double(baseTS + 150)),model:"m",tokens:Tokens(input:1))
+        let subNoParentEvent = Call(id:"sub3/0",source:"sub3",agent:"子任务",time:Date(timeIntervalSince1970: Double(baseTS - 10)),model:"m",tokens:Tokens(input:1))
+        check(evIndex.account(for: earlyCall, conversationID: "parent") == nil,"calls before first hook event stay unassigned")
+        check(evIndex.account(for: midA, conversationID: "parent") == "a@example.com" && evIndex.account(for: midB, conversationID: "parent") == "b@example.com","mid-conversation account switch attributed accurately")
+        check(evIndex.account(for: subSafe, conversationID: "parent") == "a@example.com","subagent fallback safe when no switch occurred")
+        let evIndexSwitch = AccountEventIndex(events: [
+            AccountEvent(ts: baseTS, conversationId: "parent", stepFrom: 0, account: "a@example.com"),
+            AccountEvent(ts: baseTS + 20, conversationId: "other-conv", stepFrom: 0, account: "b@example.com")
+        ])
+        let subCrossed = Call(id:"sub4/0",source:"sub4",agent:"子任务",time:Date(timeIntervalSince1970: Double(baseTS + 40)),model:"m",tokens:Tokens(input:1))
+        check(evIndexSwitch.account(for: subCrossed, conversationID: "parent") == nil,"subagent fallback refuses when another account switched in between")
+        check(evIndex.account(for: subAmbiguous, conversationID: "parent") == "b@example.com" && evIndex.account(for: subNoParentEvent, conversationID: "parent") == nil,"subagent fallback checks timing window")
         let convA = Conversation(id:"convA",title:"Chat A",modified:time,turns:[],calls:[call(midnight,10),call(time,20)],notes:[])
         let convB = Conversation(id:"convB",title:"Chat B",modified:time,turns:[],calls:[call(time,30)],notes:[])
         let multiSnap = Snapshot(conversations:[convA,convB])

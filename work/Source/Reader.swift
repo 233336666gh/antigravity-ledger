@@ -259,11 +259,24 @@ actor LocalReader {
 }
 
 enum AccountReader {
+    static var defaultAppStorage: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/Antigravity/app_storage.json")
+    }
     static var defaultStateDB: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/Antigravity/User/globalStorage/state.vscdb")
     }
-    /// Reads only `email` (fallback `name`) from `antigravityAuthStatus`. Never reads or retains credentials.
+    /// Reads only `agy.onboarding.lastLoginUsername` from live Antigravity `app_storage.json`.
+    static func parseAppStorage(_ data: Data) -> String? {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let username = (obj["agy.onboarding.lastLoginUsername"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !username.isEmpty else {
+            return nil
+        }
+        return username
+    }
+    /// Reads only `email` (fallback `name`) from legacy `antigravityAuthStatus`. Never reads or retains credentials.
     static func parseAuthStatus(_ data: Data) -> String? {
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         if let email = (obj["email"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !email.isEmpty {
@@ -274,7 +287,11 @@ enum AccountReader {
         }
         return nil
     }
-    static func currentAccount(stateDB: URL = defaultStateDB) -> String? {
+    static func currentAccount(appStorage: URL = defaultAppStorage, stateDB: URL = defaultStateDB) -> String? {
+        if let data = try? Data(contentsOf: appStorage),
+           let live = parseAppStorage(data) {
+            return live
+        }
         guard FileManager.default.fileExists(atPath: stateDB.path),
               let db = try? Database(stateDB) else { return nil }
         var result: String?

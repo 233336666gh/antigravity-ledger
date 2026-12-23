@@ -215,22 +215,24 @@ struct Preferences: Codable, Sendable {
         return limits[key(for: interval)]?.start(interval, now: now)
     }
     func start(at now: Date) -> Date? { start(for: kind, at: now) }
-    func account(for call: Call, conversationID: String) -> String? {
+    func account(for call: Call, conversationID: String, events: AccountEventIndex = .empty) -> String? {
         if let explicit = manualAccounts[conversationID], !explicit.isEmpty { return explicit }
+        if let hooked = events.account(for: call, conversationID: conversationID), !hooked.isEmpty { return hooked }
         if let auto = callAccounts[call.id], !auto.isEmpty { return auto }
         return nil
     }
-    func accountSummary(for chat: Conversation) -> String? {
+    func accountSummary(for chat: Conversation, events: AccountEventIndex = .empty) -> String? {
         if let explicit = manualAccounts[chat.id], !explicit.isEmpty { return explicit }
-        let names = Set(chat.calls.compactMap { account(for: $0, conversationID: chat.id) })
+        let names = Set(chat.calls.compactMap { account(for: $0, conversationID: chat.id, events: events) })
         if names.count == 1 { return names.first }
         if names.count > 1 { return "多账号" }
         return nil
     }
-    func accounts(in snapshot: Snapshot) -> [String] {
+    func accounts(in snapshot: Snapshot, events: AccountEventIndex = .empty) -> [String] {
         var set = Set(knownAccounts.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
         for v in manualAccounts.values where !v.isEmpty { set.insert(v) }
         for v in callAccounts.values where !v.isEmpty { set.insert(v) }
+        for v in events.accounts where !v.isEmpty { set.insert(v) }
         return set.sorted()
     }
     var factor: Double { cny ? exchange : 1 }
@@ -294,7 +296,7 @@ struct Report: Sendable {
     let rows: [Row]
     let active: Int
     let dayStart: Date
-    init(_ snapshot: Snapshot, prefs: Preferences, now: Date, scope: Scope, accountFilter: AccountFilter = .all, calendar: Calendar = .autoupdatingCurrent) {
+    init(_ snapshot: Snapshot, prefs: Preferences, now: Date, scope: Scope, accountFilter: AccountFilter = .all, events: AccountEventIndex = .empty, calendar: Calendar = .autoupdatingCurrent) {
         let wStart = prefs.start(for: .week, at: now)
         let fStart = prefs.start(for: .five, at: now)
         weeklyStart = wStart
@@ -309,9 +311,9 @@ struct Report: Sendable {
             case .all:
                 filteredCalls = base.calls
             case .account(let name):
-                filteredCalls = base.calls.filter { prefs.account(for: $0, conversationID: base.id) == name }
+                filteredCalls = base.calls.filter { prefs.account(for: $0, conversationID: base.id, events: events) == name }
             case .unassigned:
-                filteredCalls = base.calls.filter { prefs.account(for: $0, conversationID: base.id) == nil }
+                filteredCalls = base.calls.filter { prefs.account(for: $0, conversationID: base.id, events: events) == nil }
             }
             if accountFilter != .all && filteredCalls.isEmpty { return nil }
             return Conversation(id: base.id, title: base.title, modified: base.modified, turns: base.turns, calls: filteredCalls, notes: base.notes)

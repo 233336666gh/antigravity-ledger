@@ -15,7 +15,12 @@ import AppKit
     var scope = Scope.weekly
     var accountFilter = AccountFilter.all
     private(set) var currentAccount: String?
+    private(set) var accountEvents = AccountEventIndex.empty
+    private(set) var hookInstalled = AccountHook.isInstalled()
+    private(set) var hookError: String?
     private var seenCallIDs: Set<String>?
+    private var lastObservedAccount: String?
+    private var lastObservedAt: Date?
     private let exchange = Exchange()
     private(set) var folder = ShareFolder.load()
     private(set) var sharing = ShareResult()
@@ -153,15 +158,15 @@ import AppKit
         sharing = ShareResult(issue:issue)
         updatingShare = false
     }
-    var report: Report { Report(snapshot,prefs:prefs,now:now,scope:scope,accountFilter:accountFilter) }
+    var report: Report { Report(snapshot,prefs:prefs,now:now,scope:scope,accountFilter:accountFilter,events:accountEvents) }
     var availableAccounts: [String] {
-        var set = Set(prefs.accounts(in: snapshot))
+        var set = Set(prefs.accounts(in: snapshot, events: accountEvents))
         if let current = currentAccount, !current.isEmpty { set.insert(current) }
         return set.sorted()
     }
     var unassignedConversationCount: Int {
         snapshot.conversations.filter { chat in
-            chat.calls.contains { prefs.account(for: $0, conversationID: chat.id) == nil }
+            chat.calls.contains { prefs.account(for: $0, conversationID: chat.id, events: accountEvents) == nil }
         }.count
     }
     func assignConversation(_ conversationID: String, to account: String?) {
@@ -180,7 +185,7 @@ import AppKit
         var next = prefs
         var changed = false
         for chat in snapshot.conversations where (next.manualAccounts[chat.id] ?? "").isEmpty {
-            if chat.calls.contains(where: { next.callAccounts[$0.id] == nil }) {
+            if chat.calls.contains(where: { next.account(for: $0, conversationID: chat.id, events: accountEvents) == nil }) {
                 next.manualAccounts[chat.id] = active
                 changed = true
             }
@@ -197,24 +202,46 @@ import AppKit
         next.knownAccounts.append(trimmed)
         prefs = next
     }
-    private func recordAccounts(for updated: Snapshot, activeAccount: String?, now: Date) {
+    func installAccountHook() {
+        do {
+            try AccountHook.install()
+            hookInstalled = AccountHook.isInstalled()
+            hookError = nil
+        } catch {
+            hookInstalled = AccountHook.isInstalled()
+            hookError = error.localizedDescription
+        }
+    }
+    func uninstallAccountHook() {
+        do {
+            try AccountHook.uninstall()
+            hookInstalled = AccountHook.isInstalled()
+            hookError = nil
+        } catch {
+            hookInstalled = AccountHook.isInstalled()
+            hookError = error.localizedDescription
+        }
+    }
+    private func recordAccounts(for updated: Snapshot, activeAccount: String?, events: AccountEventIndex, now: Date) {
         var next = prefs
         var changed = false
-        if let active = activeAccount?.trimmingCharacters(in: .whitespacesAndNewlines), !active.isEmpty {
+        let active = activeAccount?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !active.isEmpty {
             if !next.knownAccounts.contains(active) {
                 next.knownAccounts.append(active)
                 changed = true
             }
-            if let prev = seenCallIDs {
+            // Strict zero-guess attribution: only attribute calls observed live during
+            // an uninterrupted polling window with an unchanged active account.
+            if let prev = seenCallIDs,
+               let prevAcc = lastObservedAccount, prevAcc == active,
+               let prevTime = lastObservedAt, now.timeIntervalSince(prevTime) <= 65 {
                 for chat in updated.conversations where (next.manualAccounts[chat.id] ?? "").isEmpty {
-                    for call in chat.calls where !prev.contains(call.id) && next.callAccounts[call.id] == nil {
-                        next.callAccounts[call.id] = active
-                        changed = true
-                    }
-                }
-            } else {
-                for chat in updated.conversations where (next.manualAccounts[chat.id] ?? "").isEmpty {
-                    for call in chat.calls where next.callAccounts[call.id] == nil && call.time <= now && now.timeIntervalSince(call.time) <= 900 {
+                    for call in chat.calls
+                    where !prev.contains(call.id)
+                        && next.callAccounts[call.id] == nil
+                        && call.time >= prevTime && call.time <= now
+                        && events.account(for: call, conversationID: chat.id) == nil {
                         next.callAccounts[call.id] = active
                         changed = true
                     }
@@ -222,6 +249,8 @@ import AppKit
             }
         }
         seenCallIDs = Set(updated.calls.map(\.id))
+        lastObservedAccount = active.isEmpty ? nil : active
+        lastObservedAt = now
         if changed { prefs = next }
     }
     func source(for interval: IntervalKind) -> String {
@@ -235,13 +264,19 @@ import AppKit
         loading = true
         async let updatedTask = reader.load(force:force)
         async let accountTask = Task.detached(priority:.utility) { AccountReader.currentAccount() }.value
+        async let eventsTask = Task.detached(priority:.utility) { AccountEventIndex.load() }.value
+        async let hookTask = Task.detached(priority:.utility) { AccountHook.isInstalled() }.value
         let updated = await updatedTask
         let detected = await accountTask
+        let events = await eventsTask
+        let installed = await hookTask
         currentAccount = detected
+        accountEvents = events
+        hookInstalled = installed
         snapshot = updated
         now = Date()
         checked = now
-        recordAccounts(for: updated, activeAccount: detected, now: now)
+        recordAccounts(for: updated, activeAccount: detected, events: events, now: now)
         loading = false
         if folder != nil {
             await publish(force:force)
