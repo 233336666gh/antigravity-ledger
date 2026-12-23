@@ -91,6 +91,22 @@ struct Dashboard: View {
                 Button("* 有 \(report.all.missing) 次调用缺少单价，暂未计入费用。点此设置单价。") { sheet = .pricing }
                     .buttonStyle(.link).frame(maxWidth:.infinity,alignment:.leading)
             }
+            if case .available(let info) = store.updateState {
+                Button {
+                    sheet = .update
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "sparkles").foregroundStyle(Color.inkBlue)
+                        Text("发现新版本 v\(info.version)，点此下载更新")
+                            .font(.callout.weight(.medium)).foregroundStyle(Color.inkBlue)
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 9)
+                    .background(Color.brand.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                }
+                .buttonStyle(.plain)
+            }
             VStack(spacing:0) {
                 filters(rows)
                 columns

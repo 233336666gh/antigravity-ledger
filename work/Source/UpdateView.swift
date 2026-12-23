@@ -5,11 +5,13 @@ struct UpdateView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var proxyMode: ProxyMode
     @State private var portText: String
+    @State private var autoCheck: Bool
 
     init(store: Store) {
         self.store = store
         _proxyMode = State(initialValue: store.prefs.proxyMode)
         _portText = State(initialValue: store.prefs.proxyPort.map(String.init) ?? "")
+        _autoCheck = State(initialValue: store.prefs.autoCheckUpdates)
     }
 
     private var parsedPort: Int? {
@@ -39,6 +41,10 @@ struct UpdateView: View {
             }
 
             statusPanel
+
+            Toggle("启动时和运行期间自动检测更新（每 6 小时静默检查一次）", isOn: $autoCheck)
+                .font(.callout)
+                .padding(.horizontal, 4)
 
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
@@ -98,6 +104,11 @@ struct UpdateView: View {
         .background(Color.canvas)
         .onChange(of: proxyMode) { _, _ in applyProxyIfValid() }
         .onChange(of: portText) { _, _ in applyProxyIfValid() }
+        .onChange(of: autoCheck) { _, newValue in
+            var prefs = store.prefs
+            prefs.autoCheckUpdates = newValue
+            store.prefs = prefs
+        }
     }
 
     @ViewBuilder

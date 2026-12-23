@@ -19,26 +19,30 @@ import SwiftUI
     private(set) var leftover: URL?
     var updateState = UpdateState.idle
     private var downloadTask: Task<Void, Never>?
+    private var lastUpdateCheck: Date?
     var hasUpdate: Bool {
         if case .available = updateState { return true }
         return false
     }
-    func checkForUpdate() async {
+    func checkForUpdate(silent: Bool = false) async {
         switch updateState {
         case .checking, .downloading: return
         default: break
         }
-        updateState = .checking
+        lastUpdateCheck = Date()
+        if !silent { updateState = .checking }
         let result = await Updater.check(mode: prefs.proxyMode, port: prefs.proxyPort)
         switch result {
         case .success(let info):
             if let info {
                 updateState = .available(info)
-            } else {
+            } else if !silent {
                 updateState = .upToDate(current: Updater.currentVersion, checkedAt: Date())
             }
         case .failure(let error):
-            updateState = .failed(error)
+            if !silent {
+                updateState = .failed(error)
+            }
         }
     }
     func downloadUpdate(_ info: UpdateInfo) async {
@@ -139,6 +143,10 @@ import SwiftUI
     }
     func tick() async {
         await refresh(force:false)
+        if prefs.autoCheckUpdates {
+            let updateElapsed = now.timeIntervalSince(lastUpdateCheck ?? .distantPast)
+            if updateElapsed > 21600 { Task { await self.checkForUpdate(silent:true) } }
+        }
         guard prefs.automatic, prefs.manual == nil, !syncing else { return }
         let elapsed = now.timeIntervalSince(attempt ?? .distantPast)
         let expired = prefs.limits[prefs.key].map { $0.end <= now && (attempt ?? .distantPast) < $0.end } ?? false

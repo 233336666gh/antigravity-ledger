@@ -60,12 +60,13 @@ func hex(_ values: [UInt8]) -> String { values.map { String(format:"%02x",$0) }.
         let testDefaults = UserDefaults(suiteName:suiteName)!
         prefs.proxyMode = .manual
         prefs.proxyPort = 7890
+        prefs.autoCheckUpdates = false
         prefs.save(testDefaults)
         let loaded = Preferences.load(testDefaults)
-        check(loaded.manual == time && loaded.limits == prefs.limits && loaded.proxyMode == .manual && loaded.proxyPort == 7890,"saved settings round trip")
+        check(loaded.manual == time && loaded.limits == prefs.limits && loaded.proxyMode == .manual && loaded.proxyPort == 7890 && !loaded.autoCheckUpdates,"saved settings round trip")
         let legacyJSON = #"{"cny":false,"exchange":7.2,"kind":"5h","group":"3p","rates":{},"limits":{},"automatic":false}"#
         let legacyPrefs = try JSONDecoder().decode(Preferences.self, from: Data(legacyJSON.utf8))
-        check(!legacyPrefs.cny && legacyPrefs.exchange == 7.2 && legacyPrefs.proxyMode == .system && legacyPrefs.proxyPort == nil,"legacy settings decode with default proxy")
+        check(!legacyPrefs.cny && legacyPrefs.exchange == 7.2 && legacyPrefs.proxyMode == .system && legacyPrefs.proxyPort == nil && legacyPrefs.autoCheckUpdates,"legacy settings decode with default proxy and auto-update")
         testDefaults.removePersistentDomain(forName:suiteName)
         check(AppVersion("v1.2") > AppVersion("1.1") && AppVersion("1.10") > AppVersion("1.2") && AppVersion("1.1.1") > AppVersion("1.1") && AppVersion("v1.2.0") == AppVersion("1.2"),"version comparison")
         check((try Updater.proxyDictionary(mode:.system,port:7890)) == nil,"system proxy leaves dictionary nil")

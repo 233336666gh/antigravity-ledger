@@ -144,9 +144,10 @@ struct Preferences: Codable, Sendable {
     var lastSync: Date?
     var proxyMode = ProxyMode.system
     var proxyPort: Int?
+    var autoCheckUpdates = true
     init() {}
     enum CodingKeys: String, CodingKey {
-        case cny, exchange, kind, group, manual, rates, limits, automatic, lastSync, proxyMode, proxyPort
+        case cny, exchange, kind, group, manual, rates, limits, automatic, lastSync, proxyMode, proxyPort, autoCheckUpdates
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -162,6 +163,7 @@ struct Preferences: Codable, Sendable {
         proxyMode = try c.decodeIfPresent(ProxyMode.self, forKey: .proxyMode) ?? .system
         let rawPort = try c.decodeIfPresent(Int.self, forKey: .proxyPort)
         proxyPort = rawPort.flatMap { (1...65535).contains($0) ? $0 : nil }
+        autoCheckUpdates = try c.decodeIfPresent(Bool.self, forKey: .autoCheckUpdates) ?? true
     }
     var key: String { group.rawValue + "-" + kind.rawValue }
     var periodTitle: String { manual == nil ? group.label + " · " + kind.label : "自定义" }
