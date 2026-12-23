@@ -1,0 +1,315 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+#if !TESTING
+@main struct LedgerApp: App {
+    var body: some Scene {
+        Window("Antigravity 账本", id:"ledger") {
+            Dashboard().environment(\.locale,Locale(identifier:"zh_CN")).tint(.inkBlue)
+        }
+        .windowResizability(.contentMinSize)
+        .defaultSize(width:1040,height:700)
+        .windowToolbarStyle(.unified)
+        .commands { CommandGroup(replacing:.newItem) {} }
+    }
+}
+
+#endif
+
+enum Sheet: Identifiable {
+    case period, pricing, sharing, detail(Row)
+    var id: String {
+        switch self { case .sharing: "sharing"; case .period: "period"; case .pricing: "prices"; case .detail(let row): row.id }
+    }
+}
+enum Order: String, CaseIterable {
+    case price = "费用最高", time = "最近调用", count = "调用最多", tokens = "Token 最多"
+}
+struct Dashboard: View {
+    @State private var store = Store()
+    @State private var sheet: Sheet?
+    @State private var query = ""
+    @State private var order = Order.price
+    @State private var exportFailure = false
+    @State private var expanded = false
+    @FocusState private var focused: Bool
+    @Environment(\.scenePhase) private var phase
+    private var prefs: Preferences { store.prefs }
+    private func filtered(_ rows: [Row]) -> [Row] {
+        let q = query.trimmingCharacters(in:.whitespacesAndNewlines)
+        return rows.filter { row in
+            q.isEmpty || ([row.chat.title,row.id] + row.chat.models).contains { $0.localizedCaseInsensitiveContains(q) }
+        }.sorted { a,b in
+            if a.chat.calls.isEmpty != b.chat.calls.isEmpty { return !a.chat.calls.isEmpty }
+            switch order {
+            case .price: if a.value != b.value { return a.value > b.value }
+            case .count: if a.amount.count != b.amount.count { return a.amount.count > b.amount.count }
+            case .tokens: if a.amount.tokens.total != b.amount.tokens.total { return a.amount.tokens.total > b.amount.tokens.total }
+            default: break
+            }
+            return (a.chat.last ?? .distantPast) > (b.chat.last ?? .distantPast)
+        }
+    }
+    private func cycleText(_ report: Report) -> String {
+        if let start = report.start { return stamp(start,"MM月dd日 HH:mm") + " 起 · " + store.source }
+        if let error = store.syncError, store.prefs.automatic, report.cycle == nil { return error == .denied ? "官方查询受限 · 可手动校准" : "等待官方时间 · 可手动校准" }
+        if report.cycle != nil {
+            let state = !store.syncing && store.syncError == .denied ? "官方查询受限" : store.source
+            return "近" + (prefs.kind == .week ? " 7 天" : " 5 小时") + "无调用 · " + state
+        }
+        return prefs.periodTitle + " · " + store.source
+    }
+
+    @ViewBuilder private func stats(_ report: Report) -> some View {
+        let ready = store.checked != nil && store.snapshot.error == nil
+        HStack(spacing:14) {
+            Tile(icon:"chart.bar.fill",label:store.folder == nil ? "累计费用" : "我的累计费用",value:ready ? prefs.money(report.all) : "—",
+                 info:"\(report.active) 个对话  ·  \(number(report.all.count)) 次调用",featured:true)
+            Tile(icon:"sun.max.fill",label:"今日费用",value:ready ? prefs.money(report.today) : "—",
+                 info:stamp(store.now,"M 月 d 日") + "  ·  \(number(report.today.count)) 次调用")
+            Tile(icon:"arrow.clockwise",label:"重置以来",value:ready ? (report.cycle.map { prefs.money($0) } ?? "待同步") : "—",
+                 info:cycleText(report),accent:.mintInk,action:prefs.manual == nil ? prefs.kind.label : "自定义") { sheet = .period }
+                .help("设置额度重置时间 · " + (store.syncError?.message ?? prefs.periodTitle))
+        }
+        if ready && report.all.count > 0 {
+            Breakdown(amount:report.all,prefs:prefs,heading:"累计费用构成").padding(.horizontal,20).padding(.vertical,16).panel()
+        }
+    }
+    var body: some View {
+        let report = store.report
+        let rows = filtered(report.rows)
+        let archives = rows.filter { $0.chat.calls.isEmpty && $0.chat.notes.contains("旧版 .pb 无用量明细") }
+        let hidden = query.isEmpty && !archives.isEmpty && archives.count < rows.count
+        let visible = hidden && !expanded ? rows.filter { !$0.chat.notes.contains("旧版 .pb 无用量明细") || !$0.chat.calls.isEmpty } : rows
+        VStack(spacing:15) {
+            stats(report)
+            if store.folder != nil { PartnerLine(store:store) { sheet = .sharing } }
+            if let error = store.snapshot.error ?? store.snapshot.warnings.first {
+                Label(error,systemImage:"exclamationmark.triangle").foregroundStyle(.orange).frame(maxWidth:.infinity,alignment:.leading)
+            }
+            if report.all.missing > 0 {
+                Button("* 有 \(report.all.missing) 次调用缺少单价，暂未计入费用。点此设置单价。") { sheet = .pricing }
+                    .buttonStyle(.link).frame(maxWidth:.infinity,alignment:.leading)
+            }
+            VStack(spacing:0) {
+                filters(rows)
+                columns
+                if rows.isEmpty { empty(report) }
+                else {
+                    ScrollView {
+                        LazyVStack(spacing:0) {
+                            ForEach(visible) { row in
+                                ChatRow(row:row,prefs:prefs) { sheet = .detail(row) }
+                                if row.id != visible.last?.id || (hidden && !expanded) { Divider().padding(.horizontal,20).opacity(0.6) }
+                            }
+                            if hidden {
+                                Button {
+                                    expanded.toggle()
+                                } label: {
+                                    HStack(spacing:9) {
+                                        Image(systemName:"archivebox").frame(width:34)
+                                        Text(expanded ? "收起旧版对话" : "查看 \(archives.count) 条旧版对话")
+                                        Text("无用量明细，未计入费用").foregroundStyle(.secondary)
+                                        Spacer()
+                                        Image(systemName:expanded ? "chevron.up" : "chevron.down").font(.caption)
+                                    }.font(.system(size:12)).foregroundStyle(.secondary).padding(.horizontal,20).frame(height:44).contentShape(Rectangle())
+                                }.buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+                Divider().opacity(0.55)
+                HStack(spacing:8) {
+                    let missing = rows.filter { $0.chat.calls.isEmpty }.count
+                    let usable = rows.count - missing
+                    Text("\(usable) 个对话" + (missing > 0 ? "  ·  \(missing) 条无用量明细" : ""))
+                    Spacer()
+                    Text("列表合计")
+                    let total = Amount(rows.flatMap(\.chat.calls),rates:prefs.rates)
+                    Text(usable == 0 && (store.snapshot.error != nil || store.scope == .cycle && report.start == nil || !rows.isEmpty) ? "—" : prefs.money(total)).digits(14,weight:.semibold).foregroundStyle(.primary)
+                }.font(.system(size:12)).foregroundStyle(.secondary).padding(.horizontal,20).frame(height:42)
+            }.frame(maxHeight:.infinity).panel()
+            HStack(spacing:6) {
+                Image(systemName:"info.circle")
+                Text("按 API 单价估算，含子任务  ·  1 美元 ≈ \(decimal(prefs.exchange)) 元")
+                Button("计价设置") { sheet = .pricing }.buttonStyle(.link)
+                Spacer()
+                Circle().fill(store.snapshot.error == nil ? Color.mintInk : Color.orange).frame(width:7,height:7)
+                Text(store.checked.map { "本地更新于 " + stamp($0,"HH:mm:ss") } ?? "正在读取本地记录")
+            }.font(.system(size:12)).foregroundStyle(.secondary).padding(.horizontal,3)
+        }
+        .padding(.horizontal,23).padding(.top,15).padding(.bottom,15)
+        .frame(minWidth:890,minHeight:590)
+        .background(Color.canvas)
+        .toolbar {
+            ToolbarItem(placement:.primaryAction) {
+                Picker("币种",selection:$store.prefs.cny) {
+                    Text("¥ 人民币").tag(true)
+                    Text("$ 美元").tag(false)
+                }.pickerStyle(.segmented).labelsHidden().frame(width:156)
+            }
+            ToolbarItem(placement:.primaryAction) {
+                Button { sheet = .sharing } label: {
+                    Label("双人共享",systemImage:store.folder == nil ? "person.2" : "person.2.fill").labelStyle(.titleAndIcon)
+                }.help("双人共享")
+            }
+            ToolbarItemGroup(placement:.primaryAction) {
+                ToolButton(icon:"arrow.clockwise",label:"刷新本地数据",active:store.loading) { Task { await store.refresh() } }.keyboardShortcut("r")
+                ToolButton(icon:"calendar.badge.clock",label:"重置时间") { sheet = .period }
+                ToolButton(icon:"gearshape",label:"计价设置") { sheet = .pricing }.keyboardShortcut(",")
+            }
+        }
+        .sheet(item:$sheet) { sheet in
+            switch sheet {
+            case .sharing: ShareView(store:store)
+            case .period: PeriodView(store:store)
+            case .pricing: PricingView(store:store)
+            case .detail(let row): Details(row:row,prefs:prefs,scope:store.scope)
+            }
+        }
+        .task {
+            while !Task.isCancelled {
+                await store.tick()
+                do { try await Task.sleep(for:.seconds(30)) } catch { break }
+            }
+        }
+        .onChange(of:phase) { _,new in
+            if new == .active { Task { await store.tick() } }
+        }
+        .alert("无法写入 CSV 文件",isPresented:$exportFailure) { Button("好") {} }
+    }
+
+    @ViewBuilder private func empty(_ report: Report) -> some View {
+        let noStart = store.scope == .cycle && report.start == nil
+        VStack(spacing:10) {
+            Spacer()
+            if store.checked == nil { ProgressView() }
+            else {
+                Image(systemName:noStart ? "calendar.badge.clock" : query.isEmpty ? "bubble.left.and.bubble.right" : "magnifyingglass")
+                    .font(.system(size:30)).foregroundStyle(.secondary)
+                Text(noStart ? "尚未取得本次重置时间" : (query.isEmpty ? "此范围内没有调用记录" : "未找到匹配的对话"))
+                    .font(.headline)
+                if noStart {
+                    if report.cycle != nil { Text("整个可能的周期内均无本地调用，费用为零。").foregroundStyle(.secondary) }
+                    if let error = store.syncError { Text(error.message).foregroundStyle(.secondary) }
+                    Button("同步或设置重置时间") { sheet = .period }
+                } else if !query.isEmpty { Button("清除搜索") { query = "" } }
+                else if store.scope != .all { Button("查看全部对话") { store.scope = .all } }
+            }
+            Spacer()
+        }.frame(maxWidth:.infinity,maxHeight:.infinity)
+    }
+
+    private func filters(_ rows: [Row]) -> some View {
+        HStack(spacing:14) {
+            Text("对话明细").font(.system(size:17,weight:.semibold))
+            Picker("时间",selection:$store.scope) {
+                ForEach(Scope.allCases) { item in Text(item.rawValue).tag(item) }
+            }.pickerStyle(.segmented).labelsHidden().frame(width:218)
+            Spacer(minLength:4)
+            HStack(spacing:5) {
+                Image(systemName:"magnifyingglass").foregroundStyle(.secondary)
+                TextField("搜索对话或模型",text:$query).textFieldStyle(.plain).focused($focused)
+                if !query.isEmpty {
+                    Button { query = "" } label: { Image(systemName:"xmark.circle.fill").foregroundStyle(.secondary) }
+                        .buttonStyle(.plain).accessibilityLabel("清除搜索")
+                }
+            }.padding(.horizontal,9).frame(width:180,height:29).background(.secondary.opacity(0.09),in:RoundedRectangle(cornerRadius:8))
+            Menu {
+                Picker("排序",selection:$order) { ForEach(Order.allCases,id:\.self) { Text($0.rawValue).tag($0) } }
+            } label: { Image(systemName:"arrow.up.arrow.down").frame(width:22,height:26) }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("排序 · " + order.rawValue).accessibilityLabel("对话排序")
+            ToolButton(icon:"square.and.arrow.up",label:"导出当前列表为 CSV") { export(rows) }.disabled(rows.isEmpty)
+        }.padding(.horizontal,20).frame(height:62)
+    }
+    private var columns: some View {
+        HStack(spacing:14) {
+            Text("对话 / 模型").frame(maxWidth:.infinity,alignment:.leading)
+            column("最近调用",.time,138,.leading)
+            column("调用次数",.count,80,.trailing)
+            column("Token 总量",.tokens,116,.trailing)
+            column("估算费用",.price,120,.trailing)
+            Color.clear.frame(width:14)
+        }.font(.system(size:12,weight:.medium)).foregroundStyle(.secondary)
+            .padding(.horizontal,20).frame(height:32).background(.secondary.opacity(0.055))
+    }
+    private func column(_ name: String, _ sort: Order, _ width: CGFloat, _ align: Alignment) -> some View {
+        Button { order = sort } label: {
+            HStack(spacing:3) {
+                Text(name)
+                if sort == order { Image(systemName:"arrow.down").font(.system(size:10,weight:.bold)) }
+            }.frame(width:width,alignment:align).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+    private func export(_ rows: [Row]) {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.commaSeparatedText]
+        panel.nameFieldStringValue = "Antigravity-" + store.scope.rawValue + "-" + stamp(store.now,"yyyyMMdd-HHmm") + ".csv"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do { try CSV.make(rows,prefs:prefs).write(to:url,atomically:true,encoding:.utf8) }
+        catch { exportFailure = true }
+    }
+}
+
+enum CSV {
+    static func make(_ rows: [Row], prefs: Preferences) -> String {
+        func field(_ text: String) -> String {
+            let safe = "=+-@\t\r\n".contains(text.first ?? " ") ? "'" + text : text
+            return "\"" + safe.replacingOccurrences(of:"\"",with:"\"\"") + "\""
+        }
+        var result = "\u{feff}对话,编号,模型,最近调用（本地时间）,次数,输入,缓存读取,缓存写入,输出（含思考）,思考,估算美元,估算人民币,参考汇率,备注\r\n"
+        for row in rows {
+            let a = row.amount, t = a.tokens, c = row.chat
+            let known = a.count > 0 && a.hasPrice
+            let notes = c.notes + (a.missing > 0 ? ["\(a.missing) 次未计价"] : [])
+            var line = [field(c.title),field(c.id),field(c.models.joined(separator:" / ")),c.calls.last.map { stamp($0.time,"yyyy-MM-dd HH:mm:ss") } ?? ""]
+            line += [a.count,t.input,t.read,t.write,t.output,t.thinking].map { a.count == 0 ? "" : String($0) }
+            line += [known ? String(format:"%.10f",a.usd) : "",known ? String(format:"%.10f",a.usd*prefs.exchange) : "",decimal(prefs.exchange),field(notes.joined(separator:" · "))]
+            result += line.joined(separator:",") + "\r\n"
+        }
+        return result
+    }
+}
+
+struct ChatRow: View {
+    let row: Row
+    let prefs: Preferences
+    let select: () -> Void
+    @State private var hover = false
+    var body: some View {
+        let chat = row.chat
+        let empty = chat.calls.isEmpty
+        let tint: Color = empty ? .secondary : .inkBlue
+        Button(action:select) {
+            HStack(spacing:14) {
+                HStack(spacing:11) {
+                    Image(systemName:empty ? "archivebox" : (chat.children > 0 ? "bubble.left.and.bubble.right.fill" : "bubble.left.fill"))
+                        .font(.system(size:15)).foregroundStyle(tint)
+                        .frame(width:34,height:34).background(tint.opacity(0.095),in:RoundedRectangle(cornerRadius:10))
+                    VStack(alignment:.leading,spacing:4) {
+                        HStack(spacing:6) {
+                            Text(chat.title).font(.system(size:14,weight:.medium)).lineLimit(1)
+                            if chat.children > 0 {
+                                Text("\(chat.children) 个子任务").font(.system(size:10,weight:.medium)).foregroundStyle(Color.inkBlue)
+                                    .padding(.horizontal,5).padding(.vertical,2).background(Color.brand.opacity(0.08),in:RoundedRectangle(cornerRadius:5)).fixedSize()
+                            }
+                        }
+                        Text(empty ? (chat.notes.first ?? "暂无明细") : chat.models.joined(separator:" · "))
+                            .font(.system(size:11.5)).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }.frame(maxWidth:.infinity,alignment:.leading)
+                Text(chat.calls.last.map { stamp($0.time,"MM/dd  HH:mm:ss") } ?? "—")
+                    .digits(12.5).foregroundStyle(.secondary).frame(width:138,alignment:.leading)
+                Text(empty ? "—" : number(row.amount.count)).digits().frame(width:80,alignment:.trailing)
+                Text(empty ? "—" : number(row.amount.tokens.total)).digits().frame(width:116,alignment:.trailing)
+                Text(empty ? "无法计价" : prefs.money(row.amount)).digits(empty ? 12 : 15,weight:empty ? .regular : .semibold)
+                    .foregroundStyle(empty ? Color.secondary : .primary).lineLimit(1).minimumScaleFactor(0.7)
+                    .frame(width:120,alignment:.trailing)
+                Image(systemName:"chevron.right").font(.system(size:11,weight:.medium))
+                    .foregroundStyle(hover ? .inkBlue : Color.secondary.opacity(0.6)).frame(width:14)
+            }
+            .padding(.horizontal,20).frame(height:62).contentShape(Rectangle())
+            .background(hover ? Color.brand.opacity(0.055) : Color.clear)
+        }.buttonStyle(.plain).onHover { hover = $0 }
+    }
+}

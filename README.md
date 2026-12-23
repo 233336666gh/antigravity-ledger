@@ -1,0 +1,36 @@
+# Antigravity 账本
+
+适用于 Apple 芯片 Mac（macOS 15 及以上）的原生 Swift 账本工具，用于只读统计本机 `~/.gemini/antigravity` 中的对话 Token 用量与估算费用。
+
+> 非 Google 官方产品。默认按全球标准 API 价格估算，非实际订阅扣费。
+
+## 目录结构
+
+- `work/Source/` — 应用源码（Swift）
+- `work/Icon.swift`、`work/Ledger.icns`、`work/Ledger.iconset/` — 应用图标与生成脚本
+- `work/Info.plist` — 应用包信息（当前版本 `1.1`，build `3`）
+- `work/official.json` — 官方 `agy` CLI（1.6.1）的下载地址与 SHA-512 校验值
+- `work/compile.sh` — 编译 `Ledger` 可执行文件
+- `work/package.sh` — 打包并本地签名 `../outputs/Antigravity 账本.app`
+- `work/release.sh` — 生成可分发的 `../outputs/Antigravity-Ledger-Mac.zip`
+- `work/test.sh`、`work/Tests.swift` — 测试脚本与用例
+- `work/使用说明.txt` — 用户使用说明
+
+## 本地构建
+
+1. 根据 [work/official.json](work/official.json) 下载官方 `agy`（`darwin-arm`），校验 SHA-512 后解压到 `work/agy` 并确保可执行（大文件未纳入 Git 仓库）。
+2. 编译并打包：
+
+```bash
+cd work
+./compile.sh
+./package.sh
+./release.sh
+```
+
+## 运行测试
+
+```bash
+cd work
+./test.sh
+```

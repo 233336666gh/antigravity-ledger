@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>Antigravity 账本</string>
+<key>CFBundleDisplayName</key><string>Antigravity 账本</string>
+<key>CFBundleIdentifier</key><string>local.codex.antigravity-ledger</string>
+<key>CFBundleExecutable</key><string>Ledger</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>1.1</string>
+<key>CFBundleVersion</key><string>3</string>
+<key>CFBundleIconFile</key><string>Ledger.icns</string>
+<key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+<key>CFBundleLocalizations</key><array><string>zh_CN</string></array>
+<key>NSHighResolutionCapable</key><true/>
+<key>LSMinimumSystemVersion</key><string>15.0</string>
+<key>NSHumanReadableCopyright</key><string>本地用量估算工具 · 非 Google 官方产品</string>
+</dict></plist>

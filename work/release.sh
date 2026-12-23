@@ -1,0 +1,20 @@
+#!/bin/bash
+set -eu
+cd "$(dirname "$0")"
+dest="../outputs/Antigravity 账本.app"
+stage="$(mktemp -d)"
+name="Antigravity 账本"
+app="$stage/$name/$name.app"
+mkdir -p "$stage/$name"
+cp -RX "$dest" "$app"
+cp -X 使用说明.txt "$stage/$name/"
+codesign --verify --deep --strict "$app"
+archive="$PWD/../outputs/Antigravity-Ledger-Mac.zip"
+ditto -c -k --norsrc --noextattr --keepParent "$stage/$name" "$archive"
+ditto -x -k "$archive" "$stage/check"
+codesign --verify --deep --strict "$stage/check/$name/$name.app"
+cmp "$stage/check/$name/$name.app/Contents/MacOS/Ledger" "$dest/Contents/MacOS/Ledger"
+cmp "$stage/check/$name/$name.app/Contents/Helpers/agy" agy
+du -sh "$archive"
+shasum -a 256 "$archive"
+rm -r "$stage"

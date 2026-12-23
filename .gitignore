@@ -1,0 +1,27 @@
+# macOS
+.DS_Store
+._*
+
+# Build outputs & packaged apps
+outputs/
+*.app/
+*.zip
+*.tar.gz
+
+# Compiled binaries & build intermediates
+work/Ledger
+work/MakeIcon
+work/RunTests
+work/smoke
+work/test
+work/agy
+work/errors
+work/results
+
+# Temporary / local helper scripts not needed in repo
+work/ReadTest.swift
+work/smoke.swift
+work/check.py
+work/fields.py
+work/revise.py
+work/official-installer.txt
