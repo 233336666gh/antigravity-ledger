@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import AppKit
+import Darwin
 
 @MainActor @Observable final class Store {
     private let reader = LocalReader()
@@ -121,8 +122,13 @@ import AppKit
     func restartAndApplyUpdate() {
         guard case .readyToRestart(_, let stagedApp, let stagingDir) = updateState else { return }
         do {
+            UserDefaults.standard.synchronize()
             try Updater.applyAndRelaunch(stagedApp: stagedApp, stagingDir: stagingDir)
             NSApplication.shared.terminate(nil)
+            // SwiftUI modal sheets can block terminate(nil); ensure the old process exits cleanly.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                Darwin.exit(0)
+            }
         } catch {
             updateState = .failed(.installFailed(error.localizedDescription))
         }

@@ -231,6 +231,7 @@ func hex(_ values: [UInt8]) -> String { values.map { String(format:"%02x",$0) }.
             try await Task.sleep(for: .milliseconds(100))
         }
         check(swapped,"applyAndRelaunch atomically swaps app and cleans staging dir")
+        check(!Updater.relaunchScript.contains("open -n") && Updater.relaunchScript.contains("kill -TERM"),"relaunch script ensures old process exits and avoids open -n")
         let plistXML = """
         <?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>1.2</string><key>CFBundleVersion</key><string>5</string></dict></plist>
         """

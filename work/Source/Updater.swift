@@ -561,13 +561,30 @@ enum Updater {
     BACKUP_APP="${TARGET_APP}.backup-$$"
 
     i=0
-    while [ "$i" -lt 150 ]; do
+    while [ "$i" -lt 30 ]; do
       if ! /bin/kill -0 "$OLD_PID" 2>/dev/null; then
         break
       fi
       /bin/sleep 0.1
       i=$((i + 1))
     done
+
+    if /bin/kill -0 "$OLD_PID" 2>/dev/null; then
+      /bin/kill -TERM "$OLD_PID" 2>/dev/null || true
+      j=0
+      while [ "$j" -lt 20 ]; do
+        if ! /bin/kill -0 "$OLD_PID" 2>/dev/null; then
+          break
+        fi
+        /bin/sleep 0.1
+        j=$((j + 1))
+      done
+    fi
+
+    if /bin/kill -0 "$OLD_PID" 2>/dev/null; then
+      /bin/kill -KILL "$OLD_PID" 2>/dev/null || true
+      /bin/sleep 0.1
+    fi
 
     if [ ! -d "$STAGED_APP" ]; then
       exit 1
@@ -590,7 +607,7 @@ enum Updater {
     /bin/rm -rf "$STAGING_DIR" 2>/dev/null || true
 
     if [ "${SKIP_RELAUNCH:-0}" != "1" ]; then
-      /usr/bin/open -n "$TARGET_APP" 2>/dev/null || true
+      /usr/bin/open "$TARGET_APP" 2>/dev/null || true
     fi
     exit 0
     """ + "\n"
