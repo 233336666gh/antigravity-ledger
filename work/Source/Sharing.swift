@@ -89,8 +89,14 @@ struct ShareFolder: Codable, Equatable, Sendable {
               scheme == "https" || scheme == "http" else { return nil }
         return url
     }
+    static let inviteCacheKey = "ledger.sharing.invite.v1"
     static var defaultInviteURL: URL? {
-        parseInviteURL(Bundle.main.infoDictionary?["LedgerDefaultShareURL"] as? String)
+        if let raw = Bundle.main.infoDictionary?["LedgerDefaultShareURL"] as? String,
+           let url = parseInviteURL(raw) {
+            UserDefaults.standard.set(url.absoluteString, forKey: inviteCacheKey)
+            return url
+        }
+        return parseInviteURL(UserDefaults.standard.string(forKey: inviteCacheKey))
     }
     func save() {
         if let data = try? JSONEncoder().encode(self) { UserDefaults.standard.set(data,forKey:Self.settingsKey) }

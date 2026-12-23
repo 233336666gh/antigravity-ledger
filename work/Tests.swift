@@ -155,10 +155,82 @@ func hex(_ values: [UInt8]) -> String { values.map { String(format:"%02x",$0) }.
         do { _ = try Updater.proxyDictionary(mode:.manual,port:0) } catch UpdateError.invalidPort { caughtBadPort = true }
         check(caughtBadPort,"invalid proxy port rejected")
         let releaseJSON = """
-        {"tag_name":"v1.3","html_url":"https://github.com/233336666gh/antigravity-ledger/releases/tag/v1.3","body":"Bug fixes","assets":[{"name":"Antigravity-Ledger-Mac.zip","browser_download_url":"https://example.com/app.zip","size":1024}]}
+        {"tag_name":"v1.3","html_url":"https://github.com/233336666gh/antigravity-ledger/releases/tag/v1.3","body":"Bug fixes","assets":[{"name":"Antigravity-Ledger-Mac.zip","browser_download_url":"https://example.com/full.zip","size":1024},{"name":"Antigravity-Ledger-Update-Mac.zip","browser_download_url":"https://example.com/slim.zip","size":256}]}
         """
-        let releaseInfo = try Updater.parseRelease(Data(releaseJSON.utf8))
-        check(releaseInfo.version == "1.3" && releaseInfo.isReleaseAsset && releaseInfo.assetName == "Antigravity-Ledger-Mac.zip" && Updater.isNewer(remote:releaseInfo,current:"1.2",currentBuild:"4"),"parse release asset and detect newer")
+        let slimInfo = try Updater.parseRelease(Data(releaseJSON.utf8), preferSlim: true)
+        let fullInfo = try Updater.parseRelease(Data(releaseJSON.utf8), preferSlim: false)
+        check(slimInfo.version == "1.3" && slimInfo.isReleaseAsset && slimInfo.assetName == "Antigravity-Ledger-Update-Mac.zip" && Updater.isNewer(remote:slimInfo,current:"1.2",currentBuild:"4"),"parse release prefers slim asset when agy bundled")
+        check(fullInfo.assetName == "Antigravity-Ledger-Mac.zip","parse release prefers full asset when agy missing")
+        check(Updater.parseTagFromRedirectURL(URL(string:"https://github.com/233336666gh/antigravity-ledger/releases/tag/v1.4")!) == "v1.4","parse tag from release redirect URL")
+        check(Updater.parseTagFromRedirectURL(URL(string:"https://github.com/233336666gh/antigravity-ledger/releases")!) == nil,"reject non-tag redirect URL")
+        let updRoot = FileManager.default.temporaryDirectory.appendingPathComponent("ledger-upd-test-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: updRoot) }
+        func makeMockApp(at url: URL, version: String, bundleID: String, withAgy: Bool, shareURL: String?) throws {
+            let fm = FileManager.default
+            try fm.createDirectory(at: url.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true)
+            let exe = url.appendingPathComponent("Contents/MacOS/Ledger")
+            try "#!/bin/sh\necho \(version)\n".write(to: exe, atomically: true, encoding: .utf8)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: exe.path)
+            var plist: [String: Any] = [
+                "CFBundleIdentifier": bundleID,
+                "CFBundleExecutable": "Ledger",
+                "CFBundlePackageType": "APPL",
+                "CFBundleShortVersionString": version,
+                "CFBundleVersion": version
+            ]
+            if let shareURL { plist["LedgerDefaultShareURL"] = shareURL }
+            let pData = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+            try pData.write(to: url.appendingPathComponent("Contents/Info.plist"))
+            if withAgy {
+                try fm.createDirectory(at: url.appendingPathComponent("Contents/Helpers"), withIntermediateDirectories: true)
+                let agy = url.appendingPathComponent("Contents/Helpers/agy")
+                try "#!/bin/sh\nexit 0\n".write(to: agy, atomically: true, encoding: .utf8)
+                try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: agy.path)
+                let signAgy = Process()
+                signAgy.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+                signAgy.arguments = ["--force", "--sign", "-", agy.path]
+                try signAgy.run(); signAgy.waitUntilExit()
+                precondition(signAgy.terminationStatus == 0)
+            }
+            let sign = Process()
+            sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+            sign.arguments = ["--force", "--sign", "-", url.path]
+            try sign.run(); sign.waitUntilExit()
+            precondition(sign.terminationStatus == 0)
+        }
+        let currentMockApp = updRoot.appendingPathComponent("Target.app")
+        try makeMockApp(at: currentMockApp, version: "1.3", bundleID: "local.test.ledger", withAgy: true, shareURL: "https://example.com/invite")
+        let newSlimApp = updRoot.appendingPathComponent("pack/Antigravity 账本.app")
+        try makeMockApp(at: newSlimApp, version: "1.4", bundleID: "local.test.ledger", withAgy: false, shareURL: nil)
+        let slimZip = updRoot.appendingPathComponent("slim-update.zip")
+        let zipProc = Process()
+        zipProc.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+        zipProc.arguments = ["-c", "-k", "--norsrc", "--noextattr", "--keepParent", newSlimApp.path, slimZip.path]
+        try zipProc.run(); zipProc.waitUntilExit()
+        precondition(zipProc.terminationStatus == 0)
+        let stageResult = await Updater.stageUpdateArchive(slimZip, currentAppURL: currentMockApp, expectedBundleID: "local.test.ledger")
+        guard case .success(let stagedPair) = stageResult else { fatalError("Expected stage success, got \(stageResult)") }
+        defer { try? FileManager.default.removeItem(at: stagedPair.stagingDir) }
+        check(FileManager.default.isExecutableFile(atPath: stagedPair.stagedApp.appendingPathComponent("Contents/Helpers/agy").path),"staging carries over bundled agy")
+        let stagedPlistData = try Data(contentsOf: stagedPair.stagedApp.appendingPathComponent("Contents/Info.plist"))
+        let stagedPlist = try PropertyListSerialization.propertyList(from: stagedPlistData, options: [], format: nil) as! [String: Any]
+        check(stagedPlist["LedgerDefaultShareURL"] as? String == "https://example.com/invite" && stagedPlist["CFBundleShortVersionString"] as? String == "1.4","staging preserves private share invite URL")
+        let badIDResult = await Updater.stageUpdateArchive(slimZip, currentAppURL: currentMockApp, expectedBundleID: "com.evil.other")
+        if case .failure(.invalidPackage) = badIDResult { check(true,"staging rejects mismatched bundle identifier") }
+        else { fatalError("Expected invalidPackage for mismatched bundle id") }
+        try Updater.applyAndRelaunch(stagedApp: stagedPair.stagedApp, stagingDir: stagedPair.stagingDir, targetApp: currentMockApp, currentPID: 999999, skipRelaunch: true)
+        var swapped = false
+        for _ in 0..<50 {
+            if let data = try? Data(contentsOf: currentMockApp.appendingPathComponent("Contents/Info.plist")),
+               let obj = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
+               obj["CFBundleShortVersionString"] as? String == "1.4",
+               !FileManager.default.fileExists(atPath: stagedPair.stagingDir.path) {
+                swapped = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        check(swapped,"applyAndRelaunch atomically swaps app and cleans staging dir")
         let plistXML = """
         <?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>1.2</string><key>CFBundleVersion</key><string>5</string></dict></plist>
         """

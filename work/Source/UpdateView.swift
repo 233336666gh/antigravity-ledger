@@ -26,7 +26,7 @@ struct UpdateView: View {
 
     private var busy: Bool {
         switch store.updateState {
-        case .checking, .downloading: return true
+        case .checking, .downloading, .preparing: return true
         default: return false
         }
     }
@@ -149,7 +149,7 @@ struct UpdateView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     HStack {
-                        Button("下载最新版（\(info.assetName)）") {
+                        Button(info.isReleaseAsset ? "一键下载更新" : "下载源码包（\(info.assetName)）") {
                             applyProxy()
                             Task { await store.downloadUpdate(info) }
                         }
@@ -174,6 +174,33 @@ struct UpdateView: View {
                         ProgressView(value: progress)
                     } else {
                         ProgressView()
+                    }
+                }
+            case .preparing(let info):
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text("正在解压并校验 v\(info.version) 安装包…")
+                        .font(.headline)
+                }
+            case .readyToRestart(let info, _, _):
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.mintInk).font(.title3)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("v\(info.version) 已下载并校验完成").font(.headline)
+                            Text("点击下方按钮将自动替换当前应用并重启，原有设置、账号归属和共享配置都会保留。")
+                                .font(.footnote).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    HStack {
+                        Button("立即重启并更新") {
+                            store.restartAndApplyUpdate()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        Button("稍后") { dismiss() }
+                        Spacer()
+                        Link("查看说明 ↗", destination: info.pageURL).font(.callout)
                     }
                 }
             case .downloaded(let info, let fileURL):

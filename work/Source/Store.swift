@@ -40,7 +40,7 @@ import AppKit
     }
     func checkForUpdate(silent: Bool = false) async {
         switch updateState {
-        case .checking, .downloading: return
+        case .checking, .downloading, .preparing, .readyToRestart: return
         default: break
         }
         lastUpdateCheck = Date()
@@ -64,6 +64,9 @@ import AppKit
         updateState = .downloading(info, progress: nil)
         let mode = prefs.proxyMode
         let port = prefs.proxyPort
+        let tempZip = info.isReleaseAsset
+            ? FileManager.default.temporaryDirectory.appendingPathComponent("ag-ledger-dl-\(UUID().uuidString).zip")
+            : nil
         let onProgress: @Sendable (Double?) -> Void = { [weak self] progress in
             Task { @MainActor in
                 guard let self else { return }
@@ -73,21 +76,56 @@ import AppKit
             }
         }
         let task = Task { [weak self] in
-            let result = await Updater.download(info, mode: mode, port: port, onProgress: onProgress)
-            guard !Task.isCancelled else { return }
-            await MainActor.run { [weak self] in
-                guard let self else { return }
-                switch result {
-                case .success(let fileURL):
-                    self.updateState = .downloaded(info, fileURL: fileURL)
-                case .failure(let error):
-                    self.updateState = .failed(error)
+            let result = await Updater.download(info, mode: mode, port: port, toDestination: tempZip, onProgress: onProgress)
+            guard !Task.isCancelled else {
+                if let tempZip { try? FileManager.default.removeItem(at: tempZip) }
+                return
+            }
+            switch result {
+            case .success(let fileURL):
+                if info.isReleaseAsset {
+                    await MainActor.run { [weak self] in
+                        self?.updateState = .preparing(info)
+                    }
+                    let staged = await Updater.stageUpdateArchive(fileURL)
+                    try? FileManager.default.removeItem(at: fileURL)
+                    await MainActor.run { [weak self] in
+                        guard let self else { return }
+                        switch staged {
+                        case .success(let pair):
+                            self.updateState = .readyToRestart(info, stagedAppURL: pair.stagedApp, stagingDir: pair.stagingDir)
+                        case .failure(let error):
+                            self.updateState = .failed(error)
+                        }
+                        self.downloadTask = nil
+                    }
+                } else {
+                    await MainActor.run { [weak self] in
+                        guard let self else { return }
+                        self.updateState = .downloaded(info, fileURL: fileURL)
+                        self.downloadTask = nil
+                    }
                 }
-                self.downloadTask = nil
+            case .failure(let error):
+                if let tempZip { try? FileManager.default.removeItem(at: tempZip) }
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.updateState = .failed(error)
+                    self.downloadTask = nil
+                }
             }
         }
         downloadTask = task
         await task.value
+    }
+    func restartAndApplyUpdate() {
+        guard case .readyToRestart(_, let stagedApp, let stagingDir) = updateState else { return }
+        do {
+            try Updater.applyAndRelaunch(stagedApp: stagedApp, stagingDir: stagingDir)
+            NSApplication.shared.terminate(nil)
+        } catch {
+            updateState = .failed(.installFailed(error.localizedDescription))
+        }
     }
     func cancelUpdateDownload() {
         downloadTask?.cancel()

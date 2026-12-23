@@ -193,20 +193,39 @@ struct Dashboard: View {
                     .buttonStyle(.link).frame(maxWidth:.infinity,alignment:.leading)
             }
             if case .available(let info) = store.updateState {
-                Button {
-                    sheet = .update
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "sparkles").foregroundStyle(Color.inkBlue)
-                        Text("发现新版本 v\(info.version)，点此下载更新")
-                            .font(.callout.weight(.medium)).foregroundStyle(Color.inkBlue)
-                        Spacer()
-                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                HStack(spacing: 10) {
+                    Image(systemName: "sparkles").foregroundStyle(Color.inkBlue)
+                    Text("发现新版本 v\(info.version)")
+                        .font(.callout.weight(.medium)).foregroundStyle(Color.inkBlue)
+                    Spacer()
+                    if info.isReleaseAsset {
+                        Button("一键更新") {
+                            sheet = .update
+                            Task { await store.downloadUpdate(info) }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    } else {
+                        Button("查看更新") { sheet = .update }
+                            .buttonStyle(.link)
                     }
-                    .padding(.horizontal, 14).padding(.vertical, 9)
-                    .background(Color.brand.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
                 }
-                .buttonStyle(.plain)
+                .padding(.horizontal, 14).padding(.vertical, 9)
+                .background(Color.brand.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+            } else if case .readyToRestart(let info, _, _) = store.updateState {
+                HStack(spacing: 10) {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.mintInk)
+                    Text("新版本 v\(info.version) 已准备就绪")
+                        .font(.callout.weight(.medium))
+                    Spacer()
+                    Button("立即重启并更新") {
+                        store.restartAndApplyUpdate()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+                .padding(.horizontal, 14).padding(.vertical, 9)
+                .background(Color.mintInk.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
             }
             VStack(spacing:0) {
                 filters(rows)
