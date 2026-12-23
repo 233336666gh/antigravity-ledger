@@ -153,12 +153,35 @@ import AppKit
         }
         sharing = result
     }
+    func switchShareFolder(to newURL: URL) async {
+        let target = newURL.standardizedFileURL
+        if let old = folder, old.url.standardizedFileURL != target {
+            _ = await exchange.stop(old)
+            folder = nil
+            UserDefaults.standard.removeObject(forKey: ShareFolder.settingsKey)
+        }
+        ShareFolder.isDisabled = false
+        defaultShareIssue = nil
+        waitingForDefaultShare = false
+        repairedUnsharedDefaultFolder = false
+        await publish(to: ShareFolder(url: target), force: true)
+        if !sharing.active {
+            defaultShareIssue = sharing.issue
+        }
+    }
     private func repairUnsharedDefaultIfNeeded() async -> Bool {
         guard ShareFolder.defaultInviteURL != nil,
               !waitingForDefaultShare,
               !attemptedUnsharedRepair else { return false }
         let defaultStd = ShareFolder.defaultURL.standardizedFileURL
         if let current = folder, current.url.standardizedFileURL != defaultStd {
+            let currentConflict = await exchange.inspectUnsharedICloud(current.url)
+            let defaultIsRealShare = await exchange.isSharedICloudFolder(ShareFolder.defaultURL)
+            if currentConflict != .none && defaultIsRealShare {
+                attemptedUnsharedRepair = true
+                await switchShareFolder(to: ShareFolder.defaultURL)
+                return true
+            }
             return false
         }
         let conflict = await exchange.inspectUnsharedICloud(ShareFolder.defaultURL)

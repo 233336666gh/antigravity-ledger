@@ -168,6 +168,37 @@ actor Exchange {
         let name = file.deletingPathExtension().lastPathComponent
         return file.pathExtension == "json" && name.hasPrefix("AG-Ledger-") && UUID(uuidString:String(name.dropFirst(10))) != nil
     }
+    static func isLedgerPlaceholder(_ file: URL) -> Bool {
+        let name = file.lastPathComponent
+        let prefix = ".AG-Ledger-"
+        let suffix = ".json.icloud"
+        guard name.hasPrefix(prefix), name.hasSuffix(suffix) else { return false }
+        let start = name.index(name.startIndex, offsetBy: prefix.count)
+        let end = name.index(name.endIndex, offsetBy: -suffix.count)
+        guard start < end else { return false }
+        return UUID(uuidString: String(name[start..<end])) != nil
+    }
+    static func ledgerPeerKey(_ file: URL) -> String? {
+        let name = file.lastPathComponent
+        if file.pathExtension == "json" {
+            let stem = file.deletingPathExtension().lastPathComponent
+            if stem.hasPrefix("AG-Ledger-"), UUID(uuidString: String(stem.dropFirst(10))) != nil {
+                return name
+            }
+        }
+        if isLedgerPlaceholder(file) {
+            let start = name.index(after: name.startIndex)
+            let end = name.index(name.endIndex, offsetBy: -".icloud".count)
+            return String(name[start..<end])
+        }
+        return nil
+    }
+    func isSharedICloudFolder(_ url: URL) -> Bool {
+        guard let attrs = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isUbiquitousItemKey, .ubiquitousItemIsSharedKey]) else {
+            return false
+        }
+        return attrs.isDirectory == true && attrs.isSymbolicLink != true && attrs.isUbiquitousItem == true && attrs.ubiquitousItemIsShared == true
+    }
     private func validate(_ url: URL) throws {
         let attrs = try url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey,.isUbiquitousItemKey,.ubiquitousItemDownloadingStatusKey])
         if attrs.isUbiquitousItem == true && attrs.ubiquitousItemDownloadingStatus == .notDownloaded {
@@ -206,21 +237,34 @@ actor Exchange {
         do {
             let attrs = try folder.url.resourceValues(forKeys:[.isDirectoryKey,.isSymbolicLinkKey,.isUbiquitousItemKey,.ubiquitousItemIsSharedKey])
             guard attrs.isDirectory == true, attrs.isSymbolicLink != true else { throw ShareIssue.folder }
-            let entries = try fm.contentsOfDirectory(at:folder.url,includingPropertiesForKeys:nil,options:[.skipsHiddenFiles])
-            let peers = entries.filter { isLedger($0) && $0.lastPathComponent != folder.filename }
+            let rawEntries = try fm.contentsOfDirectory(at:folder.url,includingPropertiesForKeys:nil,options:[])
+            let entries = rawEntries.filter { entry in
+                let name = entry.lastPathComponent
+                if name.hasPrefix(".") { return Self.isLedgerPlaceholder(entry) }
+                return true
+            }
+            let peers = entries.filter { entry in
+                guard let key = Self.ledgerPeerKey(entry) else { return false }
+                return key != folder.filename
+            }
             guard peers.count <= 1 else { throw ShareIssue.crowded }
-            if first && entries.contains(where:{ !isLedger($0) }) { throw ShareIssue.notDedicated }
+            if first && entries.contains(where:{ Self.ledgerPeerKey($0) == nil }) { throw ShareIssue.notDedicated }
             if let peer = peers.first {
-                do {
-                    try validate(peer)
-                    result.partner = try SharedTotals.decode(Data(contentsOf:peer))
-                } catch let issue as ShareIssue { result.issue = issue }
-                catch { result.issue = .invalid }
+                if Self.isLedgerPlaceholder(peer) {
+                    try? fm.startDownloadingUbiquitousItem(at: peer)
+                    result.issue = .download
+                } else {
+                    do {
+                        try validate(peer)
+                        result.partner = try SharedTotals.decode(Data(contentsOf:peer))
+                    } catch let issue as ShareIssue { result.issue = issue }
+                    catch { result.issue = .invalid }
+                }
             }
             if result.issue == .invalid && first { return result }
             guard let snapshot else { throw ShareIssue.local }
             var previous: SharedTotals?
-            if entries.contains(where:{ $0.lastPathComponent == folder.filename }) {
+            if entries.contains(where:{ $0.lastPathComponent == folder.filename && !Self.isLedgerPlaceholder($0) }) {
                 try validate(folder.file)
                 previous = try SharedTotals.decode(Data(contentsOf:folder.file))
             }

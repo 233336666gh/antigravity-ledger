@@ -49,8 +49,21 @@ struct ShareView: View {
                     Image(systemName:"folder.fill").foregroundStyle(Color.inkBlue)
                     Text(folder.url.lastPathComponent).lineLimit(1).help(folder.url.path)
                     Spacer()
+                    Button("更换文件夹…") {
+                        if let picked = pickFolder() {
+                            Task { await store.refresh(); await store.switchShareFolder(to: picked) }
+                        }
+                    }.disabled(store.updatingShare || store.loading)
                     Button("在访达中打开") { NSWorkspace.shared.open(folder.url) }
                     Button("立即更新") { Task { await store.refresh() } }.disabled(store.updatingShare || store.loading)
+                }
+                if folder.url.standardizedFileURL != ShareFolder.defaultURL.standardizedFileURL,
+                   store.sharing.issue == .notShared {
+                    Button("切换到默认目录「\(ShareFolder.defaultFolderName)」") {
+                        Task { await store.refresh(); await store.switchShareFolder(to: ShareFolder.defaultURL) }
+                    }
+                    .controlSize(.small)
+                    .disabled(store.updatingShare || store.loading)
                 }
                 if let sent = store.sharing.written {
                     Text("本机摘要写入于 " + stamp(sent,"M 月 d 日 HH:mm:ss") + "，云盘同步可能稍有延迟。")
@@ -200,7 +213,7 @@ struct ShareView: View {
             }
         }
     }
-    private func choose() {
+    private func pickFolder() -> URL? {
         let panel = NSOpenPanel()
         panel.title = "选择双方可编辑的专用文件夹"
         panel.canChooseDirectories = true
@@ -208,6 +221,12 @@ struct ShareView: View {
         panel.canCreateDirectories = true
         panel.allowsMultipleSelection = false
         panel.prompt = "选择文件夹"
-        if panel.runModal() == .OK { chosen = panel.url }
+        if FileManager.default.fileExists(atPath: ShareFolder.iCloudDriveURL.path) {
+            panel.directoryURL = ShareFolder.iCloudDriveURL
+        }
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+    private func choose() {
+        if let url = pickFolder() { chosen = url }
     }
 }
