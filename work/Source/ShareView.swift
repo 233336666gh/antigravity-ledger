@@ -9,9 +9,9 @@ struct PartnerLine: View {
                 Label("对方用量",systemImage:"person.2.fill")
                     .foregroundStyle(Color.inkBlue).font(.system(size:14,weight:.medium))
                 if let other = store.sharing.partner {
+                    amount("周限额",other.sinceResetUSD)
+                    amount("5 小时",other.fiveHourUSD)
                     amount(Calendar.current.isDate(other.updatedAt,inSameDayAs:store.now) ? "今天" : stamp(other.updatedAt,"M/d"),other.todayUSD)
-                    amount("重置以来",other.sinceResetUSD)
-                    amount("累计",other.totalUSD)
                     Spacer(minLength:2)
                     Text(stamp(other.updatedAt,"MM/dd HH:mm") + " 更新")
                         .font(.callout).foregroundStyle(store.now.timeIntervalSince(other.updatedAt) > 15*60 ? Color.orange : Color.secondary)
@@ -150,9 +150,9 @@ struct ShareView: View {
                     Text("对方").frame(width:160,alignment:.trailing)
                 }.font(.headline)
                 Divider()
+                line("周限额",report.weekly,other?.sinceResetUSD)
+                line("5 小时",report.fiveHour,other?.fiveHourUSD)
                 line("当日",report.today,other?.todayUSD)
-                line("重置以来",report.cycle,other?.sinceResetUSD)
-                line("累计",report.all,other?.totalUSD)
                 GridRow {
                     Text("更新于")
                     Text(store.checked.map { stamp($0,"MM/dd HH:mm:ss") } ?? "—")

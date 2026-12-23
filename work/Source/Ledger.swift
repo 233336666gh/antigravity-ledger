@@ -137,7 +137,12 @@ struct Preferences: Codable, Sendable {
     var exchange = 7.0
     var kind = IntervalKind.week
     var group = QuotaGroup.gemini
-    var manual: Date?
+    var manualWeekly: Date?
+    var manualFiveHour: Date?
+    var manual: Date? {
+        get { manualStart(for: kind) }
+        set { setManualStart(newValue, for: kind) }
+    }
     var rates: [String:Rate] = [:]
     var limits: [String:Limit] = [:]
     var automatic = true
@@ -145,9 +150,12 @@ struct Preferences: Codable, Sendable {
     var proxyMode = ProxyMode.system
     var proxyPort: Int?
     var autoCheckUpdates = true
+    var knownAccounts: [String] = []
+    var callAccounts: [String:String] = [:]
+    var manualAccounts: [String:String] = [:]
     init() {}
     enum CodingKeys: String, CodingKey {
-        case cny, exchange, kind, group, manual, rates, limits, automatic, lastSync, proxyMode, proxyPort, autoCheckUpdates
+        case cny, exchange, kind, group, manual, manualWeekly, manualFiveHour, rates, limits, automatic, lastSync, proxyMode, proxyPort, autoCheckUpdates, knownAccounts, callAccounts, manualAccounts
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -155,7 +163,12 @@ struct Preferences: Codable, Sendable {
         exchange = try c.decodeIfPresent(Double.self, forKey: .exchange) ?? 7.0
         kind = try c.decodeIfPresent(IntervalKind.self, forKey: .kind) ?? .week
         group = try c.decodeIfPresent(QuotaGroup.self, forKey: .group) ?? .gemini
-        manual = try c.decodeIfPresent(Date.self, forKey: .manual)
+        manualWeekly = try c.decodeIfPresent(Date.self, forKey: .manualWeekly)
+        manualFiveHour = try c.decodeIfPresent(Date.self, forKey: .manualFiveHour)
+        if let legacyManual = try c.decodeIfPresent(Date.self, forKey: .manual) {
+            if kind == .week && manualWeekly == nil { manualWeekly = legacyManual }
+            if kind == .five && manualFiveHour == nil { manualFiveHour = legacyManual }
+        }
         rates = try c.decodeIfPresent([String:Rate].self, forKey: .rates) ?? [:]
         limits = try c.decodeIfPresent([String:Limit].self, forKey: .limits) ?? [:]
         automatic = try c.decodeIfPresent(Bool.self, forKey: .automatic) ?? true
@@ -164,12 +177,61 @@ struct Preferences: Codable, Sendable {
         let rawPort = try c.decodeIfPresent(Int.self, forKey: .proxyPort)
         proxyPort = rawPort.flatMap { (1...65535).contains($0) ? $0 : nil }
         autoCheckUpdates = try c.decodeIfPresent(Bool.self, forKey: .autoCheckUpdates) ?? true
+        knownAccounts = try c.decodeIfPresent([String].self, forKey: .knownAccounts) ?? []
+        callAccounts = try c.decodeIfPresent([String:String].self, forKey: .callAccounts) ?? [:]
+        manualAccounts = try c.decodeIfPresent([String:String].self, forKey: .manualAccounts) ?? [:]
     }
-    var key: String { group.rawValue + "-" + kind.rawValue }
-    var periodTitle: String { manual == nil ? group.label + " · " + kind.label : "自定义" }
-    func start(at now: Date) -> Date? {
-        if let manual { return manual <= now ? manual : nil }
-        return limits[key]?.start(kind, now: now)
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(cny, forKey: .cny)
+        try c.encode(exchange, forKey: .exchange)
+        try c.encode(kind, forKey: .kind)
+        try c.encode(group, forKey: .group)
+        try c.encodeIfPresent(manualWeekly, forKey: .manualWeekly)
+        try c.encodeIfPresent(manualFiveHour, forKey: .manualFiveHour)
+        try c.encode(rates, forKey: .rates)
+        try c.encode(limits, forKey: .limits)
+        try c.encode(automatic, forKey: .automatic)
+        try c.encodeIfPresent(lastSync, forKey: .lastSync)
+        try c.encode(proxyMode, forKey: .proxyMode)
+        try c.encodeIfPresent(proxyPort, forKey: .proxyPort)
+        try c.encode(autoCheckUpdates, forKey: .autoCheckUpdates)
+        try c.encode(knownAccounts, forKey: .knownAccounts)
+        try c.encode(callAccounts, forKey: .callAccounts)
+        try c.encode(manualAccounts, forKey: .manualAccounts)
+    }
+    var key: String { key(for: kind) }
+    func key(for interval: IntervalKind) -> String { group.rawValue + "-" + interval.rawValue }
+    func manualStart(for interval: IntervalKind) -> Date? { interval == .week ? manualWeekly : manualFiveHour }
+    mutating func setManualStart(_ date: Date?, for interval: IntervalKind) {
+        if interval == .week { manualWeekly = date } else { manualFiveHour = date }
+    }
+    func periodTitle(for interval: IntervalKind) -> String {
+        manualStart(for: interval) == nil ? group.label + " · " + interval.label : "自定义"
+    }
+    var periodTitle: String { periodTitle(for: kind) }
+    func start(for interval: IntervalKind, at now: Date) -> Date? {
+        if let m = manualStart(for: interval) { return m <= now ? m : nil }
+        return limits[key(for: interval)]?.start(interval, now: now)
+    }
+    func start(at now: Date) -> Date? { start(for: kind, at: now) }
+    func account(for call: Call, conversationID: String) -> String? {
+        if let explicit = manualAccounts[conversationID], !explicit.isEmpty { return explicit }
+        if let auto = callAccounts[call.id], !auto.isEmpty { return auto }
+        return nil
+    }
+    func accountSummary(for chat: Conversation) -> String? {
+        if let explicit = manualAccounts[chat.id], !explicit.isEmpty { return explicit }
+        let names = Set(chat.calls.compactMap { account(for: $0, conversationID: chat.id) })
+        if names.count == 1 { return names.first }
+        if names.count > 1 { return "多账号" }
+        return nil
+    }
+    func accounts(in snapshot: Snapshot) -> [String] {
+        var set = Set(knownAccounts.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+        for v in manualAccounts.values where !v.isEmpty { set.insert(v) }
+        for v in callAccounts.values where !v.isEmpty { set.insert(v) }
+        return set.sorted()
     }
     var factor: Double { cny ? exchange : 1 }
     var symbol: String { cny ? "¥" : "$" }
@@ -195,8 +257,21 @@ struct Preferences: Codable, Sendable {
 }
 
 enum Scope: String, CaseIterable, Identifiable, Sendable {
-    case all = "全部", today = "今天", cycle = "重置以来"
+    case weekly = "周限额", fiveHour = "5 小时", today = "今天", all = "全部"
     var id: String { rawValue }
+}
+
+enum AccountFilter: Hashable, Sendable {
+    case all
+    case account(String)
+    case unassigned
+    var label: String {
+        switch self {
+        case .all: return "全部账号"
+        case .account(let name): return name
+        case .unassigned: return "未归类"
+        }
+    }
 }
 
 struct Row: Identifiable, Sendable {
@@ -207,36 +282,78 @@ struct Row: Identifiable, Sendable {
 }
 
 struct Report: Sendable {
+    let weeklyStart: Date?
+    let fiveHourStart: Date?
+    let weekly: Amount?
+    let fiveHour: Amount?
     let start: Date?
-    let today: Amount
     let cycle: Amount?
+    let today: Amount
     let all: Amount
+    let selected: Amount
     let rows: [Row]
     let active: Int
     let dayStart: Date
-    init(_ snapshot: Snapshot, prefs: Preferences, now: Date, scope: Scope, calendar: Calendar = .autoupdatingCurrent) {
-        let start = prefs.start(at: now)
-        self.start = start
+    init(_ snapshot: Snapshot, prefs: Preferences, now: Date, scope: Scope, accountFilter: AccountFilter = .all, calendar: Calendar = .autoupdatingCurrent) {
+        let wStart = prefs.start(for: .week, at: now)
+        let fStart = prefs.start(for: .five, at: now)
+        weeklyStart = wStart
+        fiveHourStart = fStart
+        start = prefs.kind == .week ? wStart : fStart
         let midnight = calendar.startOfDay(for: now)
         dayStart = midnight
-        let chats = snapshot.conversations.map { $0.within(nil, now: now) }
+        let chats: [Conversation] = snapshot.conversations.compactMap { original in
+            let base = original.within(nil, now: now)
+            let filteredCalls: [Call]
+            switch accountFilter {
+            case .all:
+                filteredCalls = base.calls
+            case .account(let name):
+                filteredCalls = base.calls.filter { prefs.account(for: $0, conversationID: base.id) == name }
+            case .unassigned:
+                filteredCalls = base.calls.filter { prefs.account(for: $0, conversationID: base.id) == nil }
+            }
+            if accountFilter != .all && filteredCalls.isEmpty { return nil }
+            return Conversation(id: base.id, title: base.title, modified: base.modified, turns: base.turns, calls: filteredCalls, notes: base.notes)
+        }
         let calls = chats.flatMap(\.calls)
         active = chats.filter { !$0.calls.isEmpty }.count
         today = Amount(calls.filter { $0.time >= midnight }, rates:prefs.rates)
         all = Amount(calls, rates:prefs.rates)
-        if let start {
-            cycle = Amount(calls.filter { $0.time >= start }, rates:prefs.rates)
-        } else {
-            // If the entire possible window is empty, every possible reset yields zero.
-            cycle = prefs.manual == nil && snapshot.error == nil && snapshot.warnings.isEmpty &&
-                !calls.contains(where: { $0.time >= now.addingTimeInterval(-prefs.kind.span) }) &&
-                !chats.contains(where: { !$0.notes.isEmpty && ($0.modified ?? .distantFuture) >= now.addingTimeInterval(-prefs.kind.span) }) ? Amount() : nil
+        func windowAmount(_ windowStart: Date?, interval: IntervalKind) -> Amount? {
+            if let windowStart {
+                return Amount(calls.filter { $0.time >= windowStart }, rates: prefs.rates)
+            }
+            let empty = prefs.manualStart(for: interval) == nil && snapshot.error == nil && snapshot.warnings.isEmpty &&
+                !calls.contains(where: { $0.time >= now.addingTimeInterval(-interval.span) }) &&
+                !chats.contains(where: { !$0.notes.isEmpty && ($0.modified ?? .distantFuture) >= now.addingTimeInterval(-interval.span) })
+            return empty ? Amount() : nil
         }
+        weekly = windowAmount(wStart, interval: .week)
+        fiveHour = windowAmount(fStart, interval: .five)
+        cycle = prefs.kind == .week ? weekly : fiveHour
         rows = chats.compactMap { chat in
-            if scope == .cycle && start == nil { return nil }
-            let row = scope == .all ? chat : chat.within(scope == .today ? midnight : start, now: now)
+            let row: Conversation
+            switch scope {
+            case .all:
+                row = chat
+            case .today:
+                row = chat.within(midnight, now: now)
+            case .weekly:
+                guard let wStart else { return nil }
+                row = chat.within(wStart, now: now)
+            case .fiveHour:
+                guard let fStart else { return nil }
+                row = chat.within(fStart, now: now)
+            }
             if row.calls.isEmpty && scope != .all { return nil }
             return Row(chat: row, amount: Amount(row.calls, rates:prefs.rates))
+        }
+        switch scope {
+        case .weekly: selected = weekly ?? Amount()
+        case .fiveHour: selected = fiveHour ?? Amount()
+        case .today: selected = today
+        case .all: selected = all
         }
     }
 }

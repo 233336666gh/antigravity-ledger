@@ -17,9 +17,9 @@ import UniformTypeIdentifiers
 #endif
 
 enum Sheet: Identifiable {
-    case period, pricing, sharing, update, detail(Row)
+    case period(IntervalKind), pricing, sharing, update, detail(Row)
     var id: String {
-        switch self { case .sharing: "sharing"; case .period: "period"; case .pricing: "prices"; case .update: "update"; case .detail(let row): row.id }
+        switch self { case .sharing: "sharing"; case .period(let k): "period-" + k.rawValue; case .pricing: "prices"; case .update: "update"; case .detail(let row): row.id }
     }
 }
 enum Order: String, CaseIterable {
@@ -32,6 +32,8 @@ struct Dashboard: View {
     @State private var order = Order.price
     @State private var exportFailure = false
     @State private var expanded = false
+    @State private var addingAccount = false
+    @State private var newAccountName = ""
     @FocusState private var focused: Bool
     @Environment(\.scenePhase) private var phase
     private var prefs: Preferences { store.prefs }
@@ -50,29 +52,42 @@ struct Dashboard: View {
             return (a.chat.last ?? .distantPast) > (b.chat.last ?? .distantPast)
         }
     }
-    private func cycleText(_ report: Report) -> String {
-        if let start = report.start { return stamp(start,"MM月dd日 HH:mm") + " 起 · " + store.source }
-        if let error = store.syncError, store.prefs.automatic, report.cycle == nil { return error == .denied ? "官方查询受限 · 可手动校准" : "等待官方时间 · 可手动校准" }
-        if report.cycle != nil {
-            let state = !store.syncing && store.syncError == .denied ? "官方查询受限" : store.source
-            return "近" + (prefs.kind == .week ? " 7 天" : " 5 小时") + "无调用 · " + state
+    private func cycleText(for interval: IntervalKind, start: Date?, amount: Amount?) -> String {
+        let src = store.source(for: interval)
+        if let start {
+            var parts = [stamp(start,"MM/dd HH:mm") + " 起"]
+            if let amount { parts.append("\(number(amount.count)) 次调用") }
+            else { parts.append(src) }
+            return parts.joined(separator: "  ·  ")
         }
-        return prefs.periodTitle + " · " + store.source
+        if let error = store.syncError, store.prefs.automatic, amount == nil {
+            return error == .denied ? "官方查询受限 · 可手动校准" : "等待官方时间 · 可手动校准"
+        }
+        if amount != nil {
+            let state = !store.syncing && store.syncError == .denied ? "官方查询受限" : src
+            return "近" + (interval == .week ? " 7 天" : " 5 小时") + "无调用 · " + state
+        }
+        return prefs.periodTitle(for: interval) + " · " + src
     }
 
     @ViewBuilder private func stats(_ report: Report) -> some View {
         let ready = store.checked != nil && store.snapshot.error == nil
         HStack(spacing:14) {
-            Tile(icon:"chart.bar.fill",label:store.folder == nil ? "累计费用" : "我的累计费用",value:ready ? prefs.money(report.all) : "—",
-                 info:"\(report.active) 个对话  ·  \(number(report.all.count)) 次调用",featured:true)
-            Tile(icon:"sun.max.fill",label:"今日费用",value:ready ? prefs.money(report.today) : "—",
+            Tile(icon:"calendar",label:"周限额重置以来",value:ready ? (report.weekly.map { prefs.money($0) } ?? "待同步") : "—",
+                 info:cycleText(for: .week, start: report.weeklyStart, amount: report.weekly),
+                 featured:true,
+                 action:prefs.manualWeekly == nil ? prefs.group.label : "自定义") { sheet = .period(.week) }
+                .help("设置周限额重置时间 · " + (store.syncError?.message ?? prefs.periodTitle(for: .week)))
+            Tile(icon:"clock.arrow.circlepath",label:"5h 限额重置以来",value:ready ? (report.fiveHour.map { prefs.money($0) } ?? "待同步") : "—",
+                 info:cycleText(for: .five, start: report.fiveHourStart, amount: report.fiveHour),
+                 accent:.mintInk,
+                 action:prefs.manualFiveHour == nil ? "5 小时" : "自定义") { sheet = .period(.five) }
+                .help("设置 5 小时限额重置时间 · " + (store.syncError?.message ?? prefs.periodTitle(for: .five)))
+            Tile(icon:"sun.max.fill",label:"今日用量",value:ready ? prefs.money(report.today) : "—",
                  info:stamp(store.now,"M 月 d 日") + "  ·  \(number(report.today.count)) 次调用")
-            Tile(icon:"arrow.clockwise",label:"重置以来",value:ready ? (report.cycle.map { prefs.money($0) } ?? "待同步") : "—",
-                 info:cycleText(report),accent:.mintInk,action:prefs.manual == nil ? prefs.kind.label : "自定义") { sheet = .period }
-                .help("设置额度重置时间 · " + (store.syncError?.message ?? prefs.periodTitle))
         }
-        if ready && report.all.count > 0 {
-            Breakdown(amount:report.all,prefs:prefs,heading:"累计费用构成").padding(.horizontal,20).padding(.vertical,16).panel()
+        if ready && report.selected.count > 0 {
+            Breakdown(amount:report.selected,prefs:prefs,heading:store.scope.rawValue + "费用构成").padding(.horizontal,20).padding(.vertical,16).panel()
         }
     }
     var body: some View {
@@ -165,7 +180,9 @@ struct Dashboard: View {
                     ScrollView {
                         LazyVStack(spacing:0) {
                             ForEach(visible) { row in
-                                ChatRow(row:row,prefs:prefs) { sheet = .detail(row) }
+                                let acc = prefs.accountSummary(for: row.chat)
+                                ChatRow(row:row,prefs:prefs,accountLabel:acc,availableAccounts:store.availableAccounts,
+                                        onAssignAccount:{ store.assignConversation(row.id, to: $0) }) { sheet = .detail(row) }
                                 if row.id != visible.last?.id || (hidden && !expanded) { Divider().padding(.horizontal,20).opacity(0.6) }
                             }
                             if hidden {
@@ -192,13 +209,17 @@ struct Dashboard: View {
                     Spacer()
                     Text("列表合计")
                     let total = Amount(rows.flatMap(\.chat.calls),rates:prefs.rates)
-                    Text(usable == 0 && (store.snapshot.error != nil || store.scope == .cycle && report.start == nil || !rows.isEmpty) ? "—" : prefs.money(total)).digits(14,weight:.semibold).foregroundStyle(.primary)
+                    let noWindowStart = (store.scope == .weekly && report.weeklyStart == nil) || (store.scope == .fiveHour && report.fiveHourStart == nil)
+                    Text(usable == 0 && (store.snapshot.error != nil || noWindowStart || !rows.isEmpty) ? "—" : prefs.money(total)).digits(14,weight:.semibold).foregroundStyle(.primary)
                 }.font(.system(size:12)).foregroundStyle(.secondary).padding(.horizontal,20).frame(height:42)
             }.frame(maxHeight:.infinity).panel()
             HStack(spacing:6) {
                 Image(systemName:"info.circle")
                 Text("按 API 单价估算，含子任务  ·  1 美元 ≈ \(decimal(prefs.exchange)) 元")
                 Button("计价设置") { sheet = .pricing }.buttonStyle(.link)
+                if let current = store.currentAccount {
+                    Text("·  当前账号：\(current)").lineLimit(1).truncationMode(.middle)
+                }
                 Spacer()
                 Circle().fill(store.snapshot.error == nil ? Color.mintInk : Color.orange).frame(width:7,height:7)
                 Text(store.checked.map { "本地更新于 " + stamp($0,"HH:mm:ss") } ?? "正在读取本地记录")
@@ -208,6 +229,44 @@ struct Dashboard: View {
         .frame(minWidth:890,minHeight:590)
         .background(Color.canvas)
         .toolbar {
+            ToolbarItem(placement:.primaryAction) {
+                Menu {
+                    Button { store.accountFilter = .all } label: {
+                        if store.accountFilter == .all { Label("全部账号", systemImage: "checkmark") }
+                        else { Text("全部账号") }
+                    }
+                    let accounts = store.availableAccounts
+                    if !accounts.isEmpty || store.unassignedConversationCount > 0 { Divider() }
+                    ForEach(accounts, id: \.self) { name in
+                        let title = name == store.currentAccount ? "\(name)（当前）" : name
+                        Button { store.accountFilter = .account(name) } label: {
+                            if store.accountFilter == .account(name) { Label(title, systemImage: "checkmark") }
+                            else { Text(title) }
+                        }
+                    }
+                    if store.unassignedConversationCount > 0 {
+                        let label = "未归类（\(store.unassignedConversationCount)）"
+                        Button { store.accountFilter = .unassigned } label: {
+                            if store.accountFilter == .unassigned { Label(label, systemImage: "checkmark") }
+                            else { Text(label) }
+                        }
+                    }
+                    Divider()
+                    if let active = store.currentAccount, store.unassignedConversationCount > 0 {
+                        Button("将未归类对话归入 \(active)") { store.assignUnassignedToCurrent() }
+                    }
+                    Button("添加账号标签…") {
+                        newAccountName = ""
+                        addingAccount = true
+                    }
+                } label: {
+                    Label(store.accountFilter.label, systemImage: store.accountFilter == .all ? "person.crop.circle" : "person.crop.circle.fill")
+                        .labelStyle(.titleAndIcon)
+                        .lineLimit(1)
+                        .frame(maxWidth: 160)
+                }
+                .help("按账号筛选用量")
+            }
             ToolbarItem(placement:.primaryAction) {
                 Picker("币种",selection:$store.prefs.cny) {
                     Text("¥ 人民币").tag(true)
@@ -221,7 +280,7 @@ struct Dashboard: View {
             }
             ToolbarItemGroup(placement:.primaryAction) {
                 ToolButton(icon:"arrow.clockwise",label:"刷新本地数据",active:store.loading) { Task { await store.refresh() } }.keyboardShortcut("r")
-                ToolButton(icon:"calendar.badge.clock",label:"重置时间") { sheet = .period }
+                ToolButton(icon:"calendar.badge.clock",label:"重置时间") { sheet = .period(.week) }
                 ToolButton(icon:store.hasUpdate ? "arrow.down.circle.fill" : "arrow.down.circle",label:store.hasUpdate ? "发现新版本" : "检查更新") { sheet = .update }
                 ToolButton(icon:"gearshape",label:"计价设置") { sheet = .pricing }.keyboardShortcut(",")
             }
@@ -229,11 +288,25 @@ struct Dashboard: View {
         .sheet(item:$sheet) { sheet in
             switch sheet {
             case .sharing: ShareView(store:store)
-            case .period: PeriodView(store:store)
+            case .period(let kind): PeriodView(store:store, initialKind:kind)
             case .pricing: PricingView(store:store)
             case .update: UpdateView(store:store)
-            case .detail(let row): Details(row:row,prefs:prefs,scope:store.scope)
+            case .detail(let row):
+                Details(row:row,prefs:prefs,scope:store.scope,
+                        accountLabel:prefs.accountSummary(for: row.chat),
+                        availableAccounts:store.availableAccounts,
+                        onAssignAccount:{ store.assignConversation(row.id, to: $0) })
             }
+        }
+        .alert("添加账号标签", isPresented: $addingAccount) {
+            TextField("例如：user@gmail.com 或 备用账号", text: $newAccountName)
+            Button("取消", role: .cancel) {}
+            Button("添加") {
+                let name = newAccountName.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !name.isEmpty { store.addAccount(name) }
+            }
+        } message: {
+            Text("添加后可在对话右键菜单或详情页中将对话归类到该账号。")
         }
         .task {
             while !Task.isCancelled {
@@ -248,7 +321,10 @@ struct Dashboard: View {
     }
 
     @ViewBuilder private func empty(_ report: Report) -> some View {
-        let noStart = store.scope == .cycle && report.start == nil
+        let isWeekly = store.scope == .weekly
+        let isFive = store.scope == .fiveHour
+        let noStart = (isWeekly && report.weeklyStart == nil) || (isFive && report.fiveHourStart == nil)
+        let activeAmount = isFive ? report.fiveHour : report.weekly
         VStack(spacing:10) {
             Spacer()
             if store.checked == nil { ProgressView() }
@@ -258,10 +334,11 @@ struct Dashboard: View {
                 Text(noStart ? "尚未取得本次重置时间" : (query.isEmpty ? "此范围内没有调用记录" : "未找到匹配的对话"))
                     .font(.headline)
                 if noStart {
-                    if report.cycle != nil { Text("整个可能的周期内均无本地调用，费用为零。").foregroundStyle(.secondary) }
+                    if activeAmount != nil { Text("整个可能的周期内均无本地调用，费用为零。").foregroundStyle(.secondary) }
                     if let error = store.syncError { Text(error.message).foregroundStyle(.secondary) }
-                    Button("同步或设置重置时间") { sheet = .period }
+                    Button("同步或设置重置时间") { sheet = .period(isFive ? .five : .week) }
                 } else if !query.isEmpty { Button("清除搜索") { query = "" } }
+                else if store.accountFilter != .all { Button("查看全部账号") { store.accountFilter = .all } }
                 else if store.scope != .all { Button("查看全部对话") { store.scope = .all } }
             }
             Spacer()
@@ -273,7 +350,7 @@ struct Dashboard: View {
             Text("对话明细").font(.system(size:17,weight:.semibold))
             Picker("时间",selection:$store.scope) {
                 ForEach(Scope.allCases) { item in Text(item.rawValue).tag(item) }
-            }.pickerStyle(.segmented).labelsHidden().frame(width:218)
+            }.pickerStyle(.segmented).labelsHidden().frame(width:268)
             Spacer(minLength:4)
             HStack(spacing:5) {
                 Image(systemName:"magnifyingglass").foregroundStyle(.secondary)
@@ -342,6 +419,9 @@ enum CSV {
 struct ChatRow: View {
     let row: Row
     let prefs: Preferences
+    var accountLabel: String? = nil
+    var availableAccounts: [String] = []
+    var onAssignAccount: (String?) -> Void = { _ in }
     let select: () -> Void
     @State private var hover = false
     var body: some View {
@@ -361,6 +441,11 @@ struct ChatRow: View {
                                 Text("\(chat.children) 个子任务").font(.system(size:10,weight:.medium)).foregroundStyle(Color.inkBlue)
                                     .padding(.horizontal,5).padding(.vertical,2).background(Color.brand.opacity(0.08),in:RoundedRectangle(cornerRadius:5)).fixedSize()
                             }
+                            if let accountLabel {
+                                Text(accountLabel).font(.system(size:10,weight:.medium)).foregroundStyle(.secondary)
+                                    .padding(.horizontal,5).padding(.vertical,2).background(.secondary.opacity(0.1),in:RoundedRectangle(cornerRadius:5))
+                                    .lineLimit(1).truncationMode(.middle)
+                            }
                         }
                         Text(empty ? (chat.notes.first ?? "暂无明细") : chat.models.joined(separator:" · "))
                             .font(.system(size:11.5)).foregroundStyle(.secondary).lineLimit(1)
@@ -378,6 +463,20 @@ struct ChatRow: View {
             }
             .padding(.horizontal,20).frame(height:62).contentShape(Rectangle())
             .background(hover ? Color.brand.opacity(0.055) : Color.clear)
-        }.buttonStyle(.plain).onHover { hover = $0 }
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+        .contextMenu {
+            Menu("归属账号") {
+                ForEach(availableAccounts, id: \.self) { name in
+                    Button { onAssignAccount(name) } label: {
+                        if accountLabel == name { Label(name, systemImage: "checkmark") }
+                        else { Text(name) }
+                    }
+                }
+                if !availableAccounts.isEmpty { Divider() }
+                Button("清除归属（未归类）") { onAssignAccount(nil) }
+            }
+        }
     }
 }

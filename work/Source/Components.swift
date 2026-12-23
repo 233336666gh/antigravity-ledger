@@ -67,8 +67,11 @@ struct Tile: View {
                 if let action {
                     Button(action:tap) {
                         HStack(spacing:3) { Text(action); Image(systemName:"chevron.right").font(.system(size:9,weight:.semibold)) }
-                            .font(.system(size:12,weight:.medium)).foregroundStyle(Color.inkBlue)
-                            .padding(.horizontal,5).frame(height:26).contentShape(Rectangle())
+                            .font(.system(size:12,weight:.medium))
+                            .foregroundStyle(featured ? Color.white.opacity(0.92) : Color.inkBlue)
+                            .padding(.horizontal,8).frame(height:24)
+                            .background(featured ? Color.white.opacity(0.16) : Color.clear, in:Capsule())
+                            .contentShape(Rectangle())
                     }.buttonStyle(.plain)
                 }
             }

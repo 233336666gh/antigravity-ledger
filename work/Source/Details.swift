@@ -7,6 +7,9 @@ struct Details: View {
     let row: Row
     let prefs: Preferences
     let scope: Scope
+    var accountLabel: String? = nil
+    var availableAccounts: [String] = []
+    var onAssignAccount: (String?) -> Void = { _ in }
     @Environment(\.dismiss) private var dismiss
     @State private var grouping = Grouping.turn
     private struct SectionRow: Identifiable {
@@ -45,8 +48,30 @@ struct Details: View {
             HStack(spacing:12) {
                 VStack(alignment:.leading,spacing:6) {
                     Text(row.chat.title).font(.title2.bold()).lineLimit(1).textSelection(.enabled)
-                    let model = row.chat.models.joined(separator:", ")
-                    Text(scope.rawValue + "  ·  " + (model.isEmpty ? String(row.id.prefix(8)) : model)).foregroundStyle(.secondary).lineLimit(1)
+                    HStack(spacing:8) {
+                        let model = row.chat.models.joined(separator:", ")
+                        Text(scope.rawValue + "  ·  " + (model.isEmpty ? String(row.id.prefix(8)) : model)).foregroundStyle(.secondary).lineLimit(1)
+                        Menu {
+                            Button { onAssignAccount(nil) } label: {
+                                if accountLabel == nil { Label("未归类（自动）", systemImage: "checkmark") }
+                                else { Text("未归类（自动）") }
+                            }
+                            if !availableAccounts.isEmpty { Divider() }
+                            ForEach(availableAccounts, id: \.self) { name in
+                                Button { onAssignAccount(name) } label: {
+                                    if accountLabel == name { Label(name, systemImage: "checkmark") }
+                                    else { Text(name) }
+                                }
+                            }
+                        } label: {
+                            Label(accountLabel ?? "未归类", systemImage: "person.crop.circle")
+                                .font(.caption)
+                                .foregroundStyle(accountLabel == nil ? Color.secondary : Color.inkBlue)
+                        }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
+                        .help("修改此对话归属的账号")
+                    }
                 }
                 Spacer()
                 if row.amount.count > 0 {

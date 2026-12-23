@@ -257,3 +257,32 @@ actor LocalReader {
         return data
     }
 }
+
+enum AccountReader {
+    static var defaultStateDB: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/Antigravity/User/globalStorage/state.vscdb")
+    }
+    /// Reads only `email` (fallback `name`) from `antigravityAuthStatus`. Never reads or retains credentials.
+    static func parseAuthStatus(_ data: Data) -> String? {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        if let email = (obj["email"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !email.isEmpty {
+            return email
+        }
+        if let name = (obj["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            return name
+        }
+        return nil
+    }
+    static func currentAccount(stateDB: URL = defaultStateDB) -> String? {
+        guard FileManager.default.fileExists(atPath: stateDB.path),
+              let db = try? Database(stateDB) else { return nil }
+        var result: String?
+        try? db.rows("SELECT value FROM ItemTable WHERE key='antigravityAuthStatus' LIMIT 1") { row in
+            let text = string(row, 0)
+            result = parseAuthStatus(Data(text.utf8))
+            return false
+        }
+        return result
+    }
+}

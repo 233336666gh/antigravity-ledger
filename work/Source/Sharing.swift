@@ -1,12 +1,14 @@
 import Foundation
 
-/// Four fields only. Currency is always USD, conversion is local to each viewer.
+/// Currency is always USD, conversion is local to each viewer.
+/// `fiveHourUSD` is optional for backwards compatibility with older 4-field peers.
 struct SharedTotals: Codable, Equatable, Sendable {
     let todayUSD: Double?
     let sinceResetUSD: Double?
+    let fiveHourUSD: Double?
     let totalUSD: Double?
     let updatedAt: Date
-    enum CodingKeys: String, CodingKey { case todayUSD, sinceResetUSD, totalUSD, updatedAt }
+    enum CodingKeys: String, CodingKey { case todayUSD, sinceResetUSD, fiveHourUSD, totalUSD, updatedAt }
 
     init(report: Report, checked: Date) {
         func value(_ amount: Amount?) -> Double? {
@@ -14,19 +16,29 @@ struct SharedTotals: Codable, Equatable, Sendable {
             return (amount.usd * 1e8).rounded() / 1e8
         }
         todayUSD = value(report.today)
-        sinceResetUSD = value(report.cycle)
+        sinceResetUSD = value(report.weekly)
+        fiveHourUSD = value(report.fiveHour)
         totalUSD = value(report.all)
         updatedAt = checked
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        todayUSD = try c.decodeIfPresent(Double.self, forKey: .todayUSD)
+        sinceResetUSD = try c.decodeIfPresent(Double.self, forKey: .sinceResetUSD)
+        fiveHourUSD = try c.decodeIfPresent(Double.self, forKey: .fiveHourUSD)
+        totalUSD = try c.decodeIfPresent(Double.self, forKey: .totalUSD)
+        updatedAt = try c.decode(Date.self, forKey: .updatedAt)
     }
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy:CodingKeys.self)
         try c.encode(todayUSD,forKey:.todayUSD)
         try c.encode(sinceResetUSD,forKey:.sinceResetUSD)
+        try c.encode(fiveHourUSD,forKey:.fiveHourUSD)
         try c.encode(totalUSD,forKey:.totalUSD)
         try c.encode(updatedAt,forKey:.updatedAt)
     }
     func sameValues(_ other: Self) -> Bool {
-        todayUSD == other.todayUSD && sinceResetUSD == other.sinceResetUSD && totalUSD == other.totalUSD
+        todayUSD == other.todayUSD && sinceResetUSD == other.sinceResetUSD && fiveHourUSD == other.fiveHourUSD && totalUSD == other.totalUSD
     }
     func encoded() throws -> Data {
         let encoder = JSONEncoder()
@@ -41,7 +53,7 @@ struct SharedTotals: Codable, Equatable, Sendable {
         let t = try decoder.decode(Self.self,from:data)
         guard t.updatedAt >= Date(timeIntervalSince1970:946684800),
               t.updatedAt <= Date().addingTimeInterval(300),
-              [t.todayUSD,t.sinceResetUSD,t.totalUSD].compactMap({ $0 }).allSatisfy({ $0.isFinite && $0 >= 0 && $0 < 1e12 }) else { throw ShareIssue.invalid }
+              [t.todayUSD,t.sinceResetUSD,t.fiveHourUSD,t.totalUSD].compactMap({ $0 }).allSatisfy({ $0.isFinite && $0 >= 0 && $0 < 1e12 }) else { throw ShareIssue.invalid }
         return t
     }
 }

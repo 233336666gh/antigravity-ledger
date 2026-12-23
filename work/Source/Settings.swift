@@ -26,15 +26,19 @@ struct PeriodView: View {
     @State private var manual: Date
     @State private var upcoming: Date
     @State private var automatic: Bool
-    init(store: Store) {
+    init(store: Store, initialKind: IntervalKind? = nil) {
         self.store = store
         let prefs = store.prefs
-        _kind = State(initialValue:prefs.kind)
-        _group = State(initialValue:prefs.group)
-        _mode = State(initialValue:prefs.manual != nil ? .manual :
-            (prefs.limits[prefs.key]?.startKind == "手动校准" && prefs.start(at:store.now) != nil ? .upcoming : .automatic))
-        _manual = State(initialValue:prefs.start(at:store.now) ?? Calendar.current.startOfDay(for:Date()))
-        _upcoming = State(initialValue:prefs.limits[prefs.key].flatMap { $0.end > Date() ? $0.end : nil } ?? Self.suggestion())
+        let selectedKind = initialKind ?? prefs.kind
+        let selectedGroup = prefs.group
+        let selectedKey = selectedGroup.rawValue + "-" + selectedKind.rawValue
+        let selectedManual = prefs.manualStart(for: selectedKind)
+        _kind = State(initialValue:selectedKind)
+        _group = State(initialValue:selectedGroup)
+        _mode = State(initialValue:selectedManual != nil ? .manual :
+            (prefs.limits[selectedKey]?.startKind == "手动校准" && prefs.start(for: selectedKind, at: store.now) != nil ? .upcoming : .automatic))
+        _manual = State(initialValue:prefs.start(for: selectedKind, at: store.now) ?? Calendar.current.startOfDay(for:Date()))
+        _upcoming = State(initialValue:prefs.limits[selectedKey].flatMap { $0.end > Date() ? $0.end : nil } ?? Self.suggestion())
         _automatic = State(initialValue:prefs.automatic)
     }
     static func suggestion() -> Date { Date(timeIntervalSince1970:(Date().timeIntervalSince1970 / 3600).rounded(.down)*3600 + 3600) }
@@ -123,14 +127,21 @@ struct PeriodView: View {
             }
         }.padding(24).frame(width:544).background(Color.canvas)
         .onChange(of:key) { _,_ in
-            upcoming = store.prefs.limits[key].flatMap { $0.end > Date() ? $0.end : nil } ?? Self.suggestion()
+            let prefs = store.prefs
+            upcoming = prefs.limits[key].flatMap { $0.end > Date() ? $0.end : nil } ?? Self.suggestion()
+            manual = prefs.start(for: kind, at: store.now) ?? Calendar.current.startOfDay(for: Date())
+            mode = prefs.manualStart(for: kind) != nil ? .manual :
+                (prefs.limits[key]?.startKind == "手动校准" && prefs.start(for: kind, at: store.now) != nil ? .upcoming : .automatic)
         }
     }
     private func save() {
         let now = Date()
         var prefs = store.prefs
-        prefs.kind = kind; prefs.group = group; prefs.manual = nil
-        if mode == .manual { prefs.manual = min(now,manual) }
+        let oldKey = prefs.key(for: kind)
+        let oldManual = prefs.manualStart(for: kind)
+        prefs.kind = kind; prefs.group = group
+        prefs.setManualStart(nil, for: kind)
+        if mode == .manual { prefs.setManualStart(min(now,manual), for: kind) }
         else {
             prefs.automatic = automatic
             if mode == .upcoming {
@@ -138,7 +149,7 @@ struct PeriodView: View {
                 prefs.limits[key] = Limit(end:upcoming,startKind:"手动校准")
             }
         }
-        let shouldSync = mode == .automatic && automatic && (!store.prefs.automatic || store.prefs.manual != nil || store.prefs.key != key)
+        let shouldSync = mode == .automatic && automatic && (!store.prefs.automatic || oldManual != nil || oldKey != key)
         store.prefs = prefs; store.now = now
         Task { await store.refresh(force:false) }
         if shouldSync { Task { await store.sync() } }

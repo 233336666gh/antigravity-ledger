@@ -12,7 +12,10 @@ import AppKit
     var loading = false
     var syncError: QuotaIssue?
     private var attempt: Date?
-    var scope = Scope.all
+    var scope = Scope.weekly
+    var accountFilter = AccountFilter.all
+    private(set) var currentAccount: String?
+    private var seenCallIDs: Set<String>?
     private let exchange = Exchange()
     private(set) var folder = ShareFolder.load()
     private(set) var sharing = ShareResult()
@@ -91,7 +94,8 @@ import AppKit
         updatingShare = true
         defer { updatingShare = false }
         let available = snapshot.error == nil && snapshot.warnings.isEmpty
-        let totals = available ? checked.map { SharedTotals(report:report,checked:$0) } : nil
+        let fullReport = Report(snapshot, prefs: prefs, now: now, scope: .all, accountFilter: .all)
+        let totals = available ? checked.map { SharedTotals(report:fullReport,checked:$0) } : nil
         let result = await exchange.run(target,snapshot:totals,first:newFolder != nil,force:force)
         if result.active && newFolder != nil {
             folder = target
@@ -149,19 +153,95 @@ import AppKit
         sharing = ShareResult(issue:issue)
         updatingShare = false
     }
-    var report: Report { Report(snapshot,prefs:prefs,now:now,scope:scope) }
-    var source: String {
-        if prefs.manual != nil { return "手动设置" }
-        if prefs.start(at:now) != nil { return prefs.limits[prefs.key]?.startKind ?? "官方同步" }
+    var report: Report { Report(snapshot,prefs:prefs,now:now,scope:scope,accountFilter:accountFilter) }
+    var availableAccounts: [String] {
+        var set = Set(prefs.accounts(in: snapshot))
+        if let current = currentAccount, !current.isEmpty { set.insert(current) }
+        return set.sorted()
+    }
+    var unassignedConversationCount: Int {
+        snapshot.conversations.filter { chat in
+            chat.calls.contains { prefs.account(for: $0, conversationID: chat.id) == nil }
+        }.count
+    }
+    func assignConversation(_ conversationID: String, to account: String?) {
+        var next = prefs
+        let trimmed = account?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.isEmpty {
+            next.manualAccounts.removeValue(forKey: conversationID)
+        } else {
+            next.manualAccounts[conversationID] = trimmed
+            if !next.knownAccounts.contains(trimmed) { next.knownAccounts.append(trimmed) }
+        }
+        prefs = next
+    }
+    func assignUnassignedToCurrent() {
+        guard let active = currentAccount?.trimmingCharacters(in: .whitespacesAndNewlines), !active.isEmpty else { return }
+        var next = prefs
+        var changed = false
+        for chat in snapshot.conversations where (next.manualAccounts[chat.id] ?? "").isEmpty {
+            if chat.calls.contains(where: { next.callAccounts[$0.id] == nil }) {
+                next.manualAccounts[chat.id] = active
+                changed = true
+            }
+        }
+        if changed {
+            if !next.knownAccounts.contains(active) { next.knownAccounts.append(active) }
+            prefs = next
+        }
+    }
+    func addAccount(_ name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !prefs.knownAccounts.contains(trimmed) else { return }
+        var next = prefs
+        next.knownAccounts.append(trimmed)
+        prefs = next
+    }
+    private func recordAccounts(for updated: Snapshot, activeAccount: String?, now: Date) {
+        var next = prefs
+        var changed = false
+        if let active = activeAccount?.trimmingCharacters(in: .whitespacesAndNewlines), !active.isEmpty {
+            if !next.knownAccounts.contains(active) {
+                next.knownAccounts.append(active)
+                changed = true
+            }
+            if let prev = seenCallIDs {
+                for chat in updated.conversations where (next.manualAccounts[chat.id] ?? "").isEmpty {
+                    for call in chat.calls where !prev.contains(call.id) && next.callAccounts[call.id] == nil {
+                        next.callAccounts[call.id] = active
+                        changed = true
+                    }
+                }
+            } else {
+                for chat in updated.conversations where (next.manualAccounts[chat.id] ?? "").isEmpty {
+                    for call in chat.calls where next.callAccounts[call.id] == nil && call.time <= now && now.timeIntervalSince(call.time) <= 900 {
+                        next.callAccounts[call.id] = active
+                        changed = true
+                    }
+                }
+            }
+        }
+        seenCallIDs = Set(updated.calls.map(\.id))
+        if changed { prefs = next }
+    }
+    func source(for interval: IntervalKind) -> String {
+        if prefs.manualStart(for: interval) != nil { return "手动设置" }
+        if prefs.start(for: interval, at: now) != nil { return prefs.limits[prefs.key(for: interval)]?.startKind ?? "官方同步" }
         return syncing ? "同步中…" : "待同步"
     }
+    var source: String { source(for: prefs.kind) }
     func refresh(force: Bool = true) async {
         guard !loading else { return }
         loading = true
-        let updated = await reader.load(force:force)
+        async let updatedTask = reader.load(force:force)
+        async let accountTask = Task.detached(priority:.utility) { AccountReader.currentAccount() }.value
+        let updated = await updatedTask
+        let detected = await accountTask
+        currentAccount = detected
         snapshot = updated
         now = Date()
         checked = now
+        recordAccounts(for: updated, activeAccount: detected, now: now)
         loading = false
         if folder != nil {
             await publish(force:force)
@@ -194,9 +274,12 @@ import AppKit
             let updateElapsed = now.timeIntervalSince(lastUpdateCheck ?? .distantPast)
             if updateElapsed > 21600 { Task { await self.checkForUpdate(silent:true) } }
         }
-        guard prefs.automatic, prefs.manual == nil, !syncing else { return }
+        guard prefs.automatic, (prefs.manualWeekly == nil || prefs.manualFiveHour == nil), !syncing else { return }
         let elapsed = now.timeIntervalSince(attempt ?? .distantPast)
-        let expired = prefs.limits[prefs.key].map { $0.end <= now && (attempt ?? .distantPast) < $0.end } ?? false
+        let expired = [IntervalKind.week, .five].contains { interval in
+            prefs.manualStart(for: interval) == nil &&
+            (prefs.limits[prefs.key(for: interval)].map { $0.end <= now && (attempt ?? .distantPast) < $0.end } ?? false)
+        }
         if elapsed > 1800 || expired { Task { await self.sync() } }
     }
 }

@@ -54,8 +54,30 @@ func hex(_ values: [UInt8]) -> String { values.map { String(format:"%02x",$0) }.
         check(prefs.start(at:reference) == reference.addingTimeInterval(-14400),"separate model groups")
         check(prefs.start(at:reference.addingTimeInterval(3600)) == nil,"expired official data ignored")
         prefs.manual = time
-        let after = Report(snapshot,prefs:prefs,now:time,scope:.cycle,calendar:calendar)
+        let after = Report(snapshot,prefs:prefs,now:time,scope:.fiveHour,calendar:calendar)
         check(after.cycle?.count == 1 && after.rows.first?.amount.tokens.input == 3,"manual reset inclusive")
+        prefs.setManualStart(midnight, for: .week)
+        prefs.setManualStart(time, for: .five)
+        let dualReport = Report(snapshot,prefs:prefs,now:time,scope:.weekly,calendar:calendar)
+        check(dualReport.weekly?.count == 2 && dualReport.fiveHour?.count == 1 && dualReport.today.count == 2,"separate weekly and 5h windows")
+        let legacyManualJSON = #"{"cny":true,"exchange":7,"kind":"5h","group":"gemini","manual":1000}"#
+        let migratedPrefs = try JSONDecoder().decode(Preferences.self, from: Data(legacyManualJSON.utf8))
+        check(migratedPrefs.manualFiveHour == Date(timeIntervalSinceReferenceDate: 1000) && migratedPrefs.manualWeekly == nil,"legacy manual migrates by kind")
+        check(AccountReader.parseAuthStatus(Data(#"{"email":"alice@example.com","name":"Alice","apiKey":"secret-key"}"#.utf8)) == "alice@example.com","parse auth status prefers email and ignores key")
+        check(AccountReader.parseAuthStatus(Data(#"{"email":"  ","name":"Bob"}"#.utf8)) == "Bob","parse auth status falls back to name")
+        check(AccountReader.parseAuthStatus(Data("not json".utf8)) == nil,"parse auth status rejects invalid json")
+        let convA = Conversation(id:"convA",title:"Chat A",modified:time,turns:[],calls:[call(midnight,10),call(time,20)],notes:[])
+        let convB = Conversation(id:"convB",title:"Chat B",modified:time,turns:[],calls:[call(time,30)],notes:[])
+        let multiSnap = Snapshot(conversations:[convA,convB])
+        var accPrefs = prefs
+        accPrefs.callAccounts = ["10":"a@example.com","20":"b@example.com"]
+        let filterA = Report(multiSnap,prefs:accPrefs,now:time,scope:.all,accountFilter:.account("a@example.com"),calendar:calendar)
+        let filterB = Report(multiSnap,prefs:accPrefs,now:time,scope:.all,accountFilter:.account("b@example.com"),calendar:calendar)
+        let filterNone = Report(multiSnap,prefs:accPrefs,now:time,scope:.all,accountFilter:.unassigned,calendar:calendar)
+        check(filterA.all.count == 1 && filterA.rows.count == 1 && filterB.all.count == 1 && filterNone.all.count == 1 && filterNone.rows.first?.id == "convB","account filter splits calls accurately")
+        accPrefs.manualAccounts = ["convA":"override@example.com"]
+        let filterOverride = Report(multiSnap,prefs:accPrefs,now:time,scope:.all,accountFilter:.account("override@example.com"),calendar:calendar)
+        check(filterOverride.all.count == 2 && filterOverride.rows.count == 1,"manual account overrides auto attribution")
         let suiteName = "local.test." + UUID().uuidString
         let testDefaults = UserDefaults(suiteName:suiteName)!
         prefs.proxyMode = .manual
@@ -103,7 +125,10 @@ func hex(_ values: [UInt8]) -> String { values.map { String(format:"%02x",$0) }.
         let tb = SharedTotals(report:after,checked:Date())
         let jsonA = try ta.encoded()
         let object = try JSONSerialization.jsonObject(with:jsonA) as! [String:Any]
-        check(Set(object.keys) == ["todayUSD","sinceResetUSD","totalUSD","updatedAt"] && object["sinceResetUSD"] is NSNull && !String(decoding:jsonA,as:UTF8.self).contains("secret"),"exactly four fields + no title, ID, model, or path")
+        check(Set(object.keys) == ["todayUSD","sinceResetUSD","fiveHourUSD","totalUSD","updatedAt"] && object["sinceResetUSD"] is NSNull && object["fiveHourUSD"] is NSNull && !String(decoding:jsonA,as:UTF8.self).contains("secret"),"exactly five fields + no title, ID, model, or path")
+        let legacyShareJSON = #"{"todayUSD":0.5,"sinceResetUSD":1.2,"totalUSD":3.4,"updatedAt":"2026-12-23T12:00:00Z"}"#
+        let legacyShare = try SharedTotals.decode(Data(legacyShareJSON.utf8))
+        check(legacyShare.todayUSD == 0.5 && legacyShare.sinceResetUSD == 1.2 && legacyShare.fiveHourUSD == nil,"legacy 4-field shared JSON decodes")
         let resultA = await alice.run(a,snapshot:ta,first:true)
         check(resultA.active && resultA.partner == nil,"first person waiting")
         let resultB = await bob.run(b,snapshot:tb,first:true)
