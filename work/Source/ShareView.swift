@@ -63,6 +63,10 @@ struct ShareView: View {
                     step(2,"另一人接受邀请","在访达中打开共享文件夹，确认可以编辑。")
                     step(3,"双方在账本里选择这个文件夹","分别点“开启共享”。无需共用 Apple 或 Google 账号。")
                 }.padding(17).frame(maxWidth:.infinity,alignment:.leading).panel(13)
+                if store.repairedUnsharedDefaultFolder {
+                    Text("已自动将未共享的本地「antigravity 统计」文件夹移入废纸篓。请点下方「一键加入 iCloud 共享」，在 Safari 中用受邀 Apple ID 接受共享即可自动连接。")
+                        .font(.callout).foregroundStyle(Color.inkBlue).fixedSize(horizontal:false,vertical:true)
+                }
                 if ShareFolder.defaultInviteURL != nil {
                     HStack(spacing: 10) {
                         Button("一键加入 iCloud 共享") {
@@ -95,6 +99,18 @@ struct ShareView: View {
                 VStack(alignment:.leading,spacing:6) {
                     Label(issue.message,systemImage:issue == .permission ? "lock.trianglebadge.exclamationmark" : "exclamationmark.circle")
                         .foregroundStyle(.orange).fixedSize(horizontal:false,vertical:true)
+                    if issue == .notShared {
+                        HStack(spacing: 10) {
+                            Button("在访达中显示冲突文件夹") {
+                                NSWorkspace.shared.activateFileViewerSelecting([ShareFolder.defaultURL])
+                            }.controlSize(.small)
+                            if ShareFolder.defaultInviteURL != nil {
+                                Button("一键加入 iCloud 共享") {
+                                    store.openDefaultShareInvite()
+                                }.buttonStyle(.borderedProminent).controlSize(.small)
+                            }
+                        }
+                    }
                     if issue == .permission || issue == .notFound {
                         Text("可在「系统设置 → 隐私与安全性 → 文件与文件夹」中确认已允许「Antigravity 账本」访问 iCloud 云盘，或点击「选择共享文件夹…」手动授权。")
                             .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)

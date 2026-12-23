@@ -103,12 +103,13 @@ struct ShareFolder: Codable, Equatable, Sendable {
 }
 
 enum ShareIssue: Error, Sendable, Equatable {
-    case folder, permission, notFound, crowded, invalid, download, write, remove, local, notDedicated
+    case folder, permission, notFound, notShared, crowded, invalid, download, write, remove, local, notDedicated
     var message: String {
         switch self {
         case .folder: "无法访问文件夹，请检查云盘和文件夹权限。"
         case .permission: "无法访问共享目录「antigravity 统计」，请检查是否尚未授予本应用访问 iCloud 云盘/文件夹的权限。"
         case .notFound: "未找到默认目录「iCloud 云盘/antigravity 统计」或无法访问，请确认是否已加入共享、开启 iCloud 同步，或检查是否尚未授予访问权限。"
+        case .notShared: "当前 iCloud 中的「antigravity 统计」是未共享的本地文件夹（仅本机可见）。如含其他文件请先移走或改名，再重新加入共享。"
         case .crowded: "发现多份对方摘要，已暂停写入。请使用仅供两人共享的文件夹。"
         case .invalid: "摘要格式异常，请检查共享文件。"
         case .download: "正在等待云盘下载对方的摘要。"
@@ -142,6 +143,10 @@ enum ShareIssue: Error, Sendable, Equatable {
     }
 }
 
+enum UnsharedConflict: Equatable, Sendable {
+    case none, safeToClean, hasOtherFiles
+}
+
 struct ShareResult: Sendable {
     var partner: SharedTotals?
     var issue: ShareIssue?
@@ -165,11 +170,35 @@ actor Exchange {
         }
         guard attrs.isRegularFile == true, attrs.isSymbolicLink != true, let length = attrs.fileSize, length <= 4096 else { throw ShareIssue.invalid }
     }
+    static func classifyUnshared(isUbiquitous: Bool?, isShared: Bool?, entries: [URL], isLedger: (URL) -> Bool) -> UnsharedConflict {
+        guard isUbiquitous == true && isShared == false else { return .none }
+        return entries.allSatisfy(isLedger) ? .safeToClean : .hasOtherFiles
+    }
+    func inspectUnsharedICloud(_ url: URL) -> UnsharedConflict {
+        guard let attrs = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isUbiquitousItemKey, .ubiquitousItemIsSharedKey]),
+              attrs.isDirectory == true, attrs.isSymbolicLink != true,
+              attrs.isUbiquitousItem == true, attrs.ubiquitousItemIsShared == false else {
+            return .none
+        }
+        guard let entries = try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else {
+            return .hasOtherFiles
+        }
+        return Self.classifyUnshared(isUbiquitous: attrs.isUbiquitousItem, isShared: attrs.ubiquitousItemIsShared, entries: entries, isLedger: isLedger)
+    }
+    func trashUnsharedFolder(_ url: URL) -> Bool {
+        guard inspectUnsharedICloud(url) == .safeToClean else { return false }
+        do {
+            try fm.trashItem(at: url, resultingItemURL: nil)
+            return true
+        } catch {
+            return false
+        }
+    }
     func run(_ folder: ShareFolder, snapshot: SharedTotals?, first: Bool = false, force: Bool = false) -> ShareResult {
         var result = ShareResult()
         guard !stopped.contains(folder.member) else { return result }
         do {
-            let attrs = try folder.url.resourceValues(forKeys:[.isDirectoryKey,.isSymbolicLinkKey])
+            let attrs = try folder.url.resourceValues(forKeys:[.isDirectoryKey,.isSymbolicLinkKey,.isUbiquitousItemKey,.ubiquitousItemIsSharedKey])
             guard attrs.isDirectory == true, attrs.isSymbolicLink != true else { throw ShareIssue.folder }
             let entries = try fm.contentsOfDirectory(at:folder.url,includingPropertiesForKeys:nil,options:[.skipsHiddenFiles])
             let peers = entries.filter { isLedger($0) && $0.lastPathComponent != folder.filename }
@@ -200,6 +229,9 @@ actor Exchange {
                 result.written = snapshot.updatedAt
             }
             result.active = true
+            if result.issue == nil && result.partner == nil && attrs.isUbiquitousItem == true && attrs.ubiquitousItemIsShared == false {
+                result.issue = .notShared
+            }
         } catch let issue as ShareIssue { result.issue = issue }
         catch { result.issue = ShareIssue.from(error) }
         return result

@@ -29,6 +29,8 @@ import AppKit
     private(set) var defaultShareIssue: ShareIssue?
     private var triedDefaultShare = false
     private(set) var waitingForDefaultShare = false
+    private(set) var repairedUnsharedDefaultFolder = false
+    private var attemptedUnsharedRepair = false
     var updateState = UpdateState.idle
     private var downloadTask: Task<Void, Never>?
     private var lastUpdateCheck: Date?
@@ -108,9 +110,48 @@ import AppKit
             ShareFolder.isDisabled = false
             defaultShareIssue = nil
             waitingForDefaultShare = false
+            repairedUnsharedDefaultFolder = false
             leftover = nil
         }
         sharing = result
+    }
+    private func repairUnsharedDefaultIfNeeded() async -> Bool {
+        guard ShareFolder.defaultInviteURL != nil,
+              !waitingForDefaultShare,
+              !attemptedUnsharedRepair else { return false }
+        let defaultStd = ShareFolder.defaultURL.standardizedFileURL
+        if let current = folder, current.url.standardizedFileURL != defaultStd {
+            return false
+        }
+        let conflict = await exchange.inspectUnsharedICloud(ShareFolder.defaultURL)
+        switch conflict {
+        case .none:
+            return false
+        case .safeToClean:
+            attemptedUnsharedRepair = true
+            folder = nil
+            UserDefaults.standard.removeObject(forKey: ShareFolder.settingsKey)
+            ShareFolder.isDisabled = false
+            let trashed = await exchange.trashUnsharedFolder(ShareFolder.defaultURL)
+            if trashed {
+                repairedUnsharedDefaultFolder = true
+                defaultShareIssue = .notFound
+                sharing = ShareResult()
+            } else {
+                defaultShareIssue = .notShared
+                sharing = ShareResult(issue: .notShared)
+            }
+            return true
+        case .hasOtherFiles:
+            attemptedUnsharedRepair = true
+            if folder?.url.standardizedFileURL == defaultStd {
+                folder = nil
+                UserDefaults.standard.removeObject(forKey: ShareFolder.settingsKey)
+            }
+            defaultShareIssue = .notShared
+            sharing = ShareResult(issue: .notShared)
+            return true
+        }
     }
     func openDefaultShareInvite() {
         guard let url = ShareFolder.defaultInviteURL else { return }
@@ -144,6 +185,7 @@ import AppKit
     func dismissDefaultShareIssue() {
         defaultShareIssue = nil
         waitingForDefaultShare = false
+        repairedUnsharedDefaultFolder = false
     }
     func disconnect() async {
         guard !updatingShare, let current = folder else { return }
@@ -278,6 +320,7 @@ import AppKit
         checked = now
         recordAccounts(for: updated, activeAccount: detected, events: events, now: now)
         loading = false
+        if await repairUnsharedDefaultIfNeeded() { return }
         if folder != nil {
             await publish(force:force)
         } else if (!triedDefaultShare || waitingForDefaultShare) && !ShareFolder.isDisabled {

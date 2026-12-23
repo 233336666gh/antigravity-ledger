@@ -101,10 +101,19 @@ struct Dashboard: View {
             if store.folder != nil { PartnerLine(store:store) { sheet = .sharing } }
             else if let issue = store.defaultShareIssue {
                 if issue == .notFound && ShareFolder.defaultInviteURL != nil {
+                    let message: String = {
+                        if store.waitingForDefaultShare {
+                            return "正在等待 iCloud 共享目录「antigravity 统计」同步，完成后将自动连接…"
+                        }
+                        if store.repairedUnsharedDefaultFolder {
+                            return "已自动清理未共享的本地「antigravity 统计」冲突文件夹（已移入废纸篓），点右侧「一键加入共享」重新加入真正的 iCloud 共享。"
+                        }
+                        return "尚未加入默认共享目录「antigravity 统计」，点右侧一键加入后会自动连接。"
+                    }()
                     HStack(spacing: 10) {
                         Image(systemName: "icloud.and.arrow.down")
                             .foregroundStyle(Color.inkBlue)
-                        Text(store.waitingForDefaultShare ? "正在等待 iCloud 共享目录「antigravity 统计」同步，完成后将自动连接…" : "尚未加入默认共享目录「antigravity 统计」，点右侧一键加入后会自动连接。")
+                        Text(message)
                             .font(.callout)
                             .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 4)
@@ -113,6 +122,33 @@ struct Dashboard: View {
                             .controlSize(.small)
                         Button("手动设置") { sheet = .sharing }
                             .buttonStyle(.link)
+                        Button {
+                            store.dismissDefaultShareIssue()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("忽略提示")
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .panel(12)
+                } else if issue == .notShared && ShareFolder.defaultInviteURL != nil {
+                    HStack(spacing: 10) {
+                        Image(systemName: "folder.badge.questionmark")
+                            .foregroundStyle(.orange)
+                        Text(issue.message)
+                            .font(.callout)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        Button("在访达中查看") {
+                            NSWorkspace.shared.activateFileViewerSelecting([ShareFolder.defaultURL])
+                        }
+                        .buttonStyle(.link)
+                        Button("一键加入共享") { store.openDefaultShareInvite() }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
                         Button {
                             store.dismissDefaultShareIssue()
                         } label: {
