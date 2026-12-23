@@ -8,7 +8,7 @@
 
 - `work/Source/` — 应用源码（Swift）
 - `work/Icon.swift`、`work/Ledger.icns`、`work/Ledger.iconset/` — 应用图标与生成脚本
-- `work/Info.plist` — 应用包信息（当前版本 `1.2.1`，build `6`）
+- `work/Info.plist` — 应用包信息（当前版本 `1.2.2`，build `7`）
 - `work/official.json` — 官方 `agy` CLI（1.6.1）的下载地址与 SHA-512 校验值
 - `work/compile.sh` — 编译 `Ledger` 可执行文件
 - `work/package.sh` — 打包并本地签名 `../outputs/Antigravity 账本.app`
@@ -27,6 +27,8 @@ cd work
 ./package.sh
 ./release.sh
 ```
+
+> 可选：如需在本地打包的 `.app` 中内置一键加入 iCloud 共享链接（不提交到 Git），在 `work/share-link.local` 写入一行 `https://` 共享链接后再执行 `./package.sh` 和 `./release.sh`。
 
 ## 运行测试
 

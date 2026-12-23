@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import AppKit
 
 @MainActor @Observable final class Store {
     private let reader = LocalReader()
@@ -19,6 +20,7 @@ import SwiftUI
     private(set) var leftover: URL?
     private(set) var defaultShareIssue: ShareIssue?
     private var triedDefaultShare = false
+    private(set) var waitingForDefaultShare = false
     var updateState = UpdateState.idle
     private var downloadTask: Task<Void, Never>?
     private var lastUpdateCheck: Date?
@@ -96,13 +98,20 @@ import SwiftUI
             target.save()
             ShareFolder.isDisabled = false
             defaultShareIssue = nil
+            waitingForDefaultShare = false
             leftover = nil
         }
         sharing = result
     }
+    func openDefaultShareInvite() {
+        guard let url = ShareFolder.defaultInviteURL else { return }
+        waitingForDefaultShare = true
+        ShareFolder.isDisabled = false
+        NSWorkspace.shared.open(url)
+    }
     func connectDefaultShare(manual: Bool = false) async {
         if !manual {
-            guard folder == nil, !triedDefaultShare, !ShareFolder.isDisabled else { return }
+            guard folder == nil, (!triedDefaultShare || waitingForDefaultShare), !ShareFolder.isDisabled else { return }
         }
         triedDefaultShare = true
         let probe = await exchange.probe(ShareFolder.defaultURL, parent: ShareFolder.iCloudDriveURL)
@@ -111,7 +120,9 @@ import SwiftUI
             defaultShareIssue = nil
             ShareFolder.isDisabled = false
             await publish(to: ShareFolder(url: ShareFolder.defaultURL), force: true)
-            if !sharing.active {
+            if sharing.active {
+                waitingForDefaultShare = false
+            } else {
                 defaultShareIssue = sharing.issue
             }
         case .failure(let issue):
@@ -123,6 +134,7 @@ import SwiftUI
     }
     func dismissDefaultShareIssue() {
         defaultShareIssue = nil
+        waitingForDefaultShare = false
     }
     func disconnect() async {
         guard !updatingShare, let current = folder else { return }
@@ -130,6 +142,7 @@ import SwiftUI
         folder = nil
         ShareFolder.isDisabled = true
         defaultShareIssue = nil
+        waitingForDefaultShare = false
         UserDefaults.standard.removeObject(forKey:ShareFolder.settingsKey)
         let issue = await exchange.stop(current)
         if issue != nil { leftover = current.file }
@@ -152,7 +165,7 @@ import SwiftUI
         loading = false
         if folder != nil {
             await publish(force:force)
-        } else if !triedDefaultShare && !ShareFolder.isDisabled {
+        } else if (!triedDefaultShare || waitingForDefaultShare) && !ShareFolder.isDisabled {
             await connectDefaultShare(manual:false)
         }
     }

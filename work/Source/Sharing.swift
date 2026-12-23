@@ -69,6 +69,17 @@ struct ShareFolder: Codable, Equatable, Sendable {
         get { UserDefaults.standard.bool(forKey: disabledKey) }
         set { UserDefaults.standard.set(newValue, forKey: disabledKey) }
     }
+    static func parseInviteURL(_ raw: String?) -> URL? {
+        guard let text = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !text.isEmpty,
+              let url = URL(string: text),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "https" || scheme == "http" else { return nil }
+        return url
+    }
+    static var defaultInviteURL: URL? {
+        parseInviteURL(Bundle.main.infoDictionary?["LedgerDefaultShareURL"] as? String)
+    }
     func save() {
         if let data = try? JSONEncoder().encode(self) { UserDefaults.standard.set(data,forKey:Self.settingsKey) }
     }

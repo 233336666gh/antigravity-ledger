@@ -25,3 +25,6 @@ work/check.py
 work/fields.py
 work/revise.py
 work/official-installer.txt
+
+# Local private build config
+work/share-link.local

@@ -63,6 +63,22 @@ struct ShareView: View {
                     step(2,"另一人接受邀请","在访达中打开共享文件夹，确认可以编辑。")
                     step(3,"双方在账本里选择这个文件夹","分别点“开启共享”。无需共用 Apple 或 Google 账号。")
                 }.padding(17).frame(maxWidth:.infinity,alignment:.leading).panel(13)
+                if ShareFolder.defaultInviteURL != nil {
+                    HStack(spacing: 10) {
+                        Button("一键加入 iCloud 共享") {
+                            store.openDefaultShareInvite()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        if store.waitingForDefaultShare {
+                            ProgressView().controlSize(.small)
+                        }
+                        Spacer()
+                    }
+                    if store.waitingForDefaultShare {
+                        Text("已打开 iCloud 共享链接：在浏览器/访达中接受共享并等待同步后，本应用会自动连接，无需再手动选择文件夹。")
+                            .font(.callout).foregroundStyle(Color.inkBlue).fixedSize(horizontal:false,vertical:true)
+                    }
+                }
                 HStack {
                     Button("尝试访问默认目录") {
                         Task { await store.refresh(); await store.connectDefaultShare(manual: true) }

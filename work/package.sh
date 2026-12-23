@@ -12,6 +12,13 @@ if ! test -f Ledger.icns; then
 fi
 cp Ledger.icns "$app/Contents/Resources/"
 cp Info.plist "$app/Contents/"
+if test -f share-link.local; then
+  share_url="$(tr -d '\r\n' < share-link.local | xargs)"
+  if test -n "$share_url"; then
+    /usr/libexec/PlistBuddy -c "Delete :LedgerDefaultShareURL" "$app/Contents/Info.plist" 2>/dev/null || true
+    /usr/libexec/PlistBuddy -c "Add :LedgerDefaultShareURL string $share_url" "$app/Contents/Info.plist"
+  fi
+fi
 cp Ledger "$app/Contents/MacOS/"
 if ! test -e "$app/Contents/Helpers/agy"; then
  cp -c agy "$app/Contents/Helpers/agy"

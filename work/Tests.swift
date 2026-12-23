@@ -130,6 +130,8 @@ func hex(_ values: [UInt8]) -> String { values.map { String(format:"%02x",$0) }.
         let nonempty = await Exchange().run(outsider,snapshot:ta,first:true)
         check(nonempty.issue == .notDedicated,"refuse non-dedicated folder")
         check(ShareFolder.defaultURL.path.hasSuffix("Library/Mobile Documents/com~apple~CloudDocs/antigravity 统计"),"default iCloud share folder path")
+        check(ShareFolder.parseInviteURL("  https://www.icloud.com/iclouddrive/example  ")?.scheme == "https","valid invite URL parsed")
+        check(ShareFolder.parseInviteURL(nil) == nil && ShareFolder.parseInviteURL("") == nil && ShareFolder.parseInviteURL("   ") == nil && ShareFolder.parseInviteURL("file:///tmp") == nil && ShareFolder.parseInviteURL("javascript:alert(1)") == nil,"invalid invite URLs rejected")
         check(ShareIssue.from(NSError(domain:NSCocoaErrorDomain,code:NSFileReadNoPermissionError)) == .permission,"Cocoa no-permission mapped")
         check(ShareIssue.from(NSError(domain:NSPOSIXErrorDomain,code:Int(EACCES))) == .permission,"POSIX EACCES mapped")
         check(ShareIssue.from(NSError(domain:NSCocoaErrorDomain,code:NSFileReadNoSuchFileError)) == .notFound,"Cocoa no-such-file mapped")
