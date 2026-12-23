@@ -1,4 +1,5 @@
 import Foundation
+import CFNetwork
 import SQLite3
 import SwiftUI
 
@@ -57,9 +58,32 @@ func hex(_ values: [UInt8]) -> String { values.map { String(format:"%02x",$0) }.
         check(after.cycle?.count == 1 && after.rows.first?.amount.tokens.input == 3,"manual reset inclusive")
         let suiteName = "local.test." + UUID().uuidString
         let testDefaults = UserDefaults(suiteName:suiteName)!
+        prefs.proxyMode = .manual
+        prefs.proxyPort = 7890
         prefs.save(testDefaults)
-        check(Preferences.load(testDefaults).manual == time && Preferences.load(testDefaults).limits == prefs.limits,"saved settings round trip")
+        let loaded = Preferences.load(testDefaults)
+        check(loaded.manual == time && loaded.limits == prefs.limits && loaded.proxyMode == .manual && loaded.proxyPort == 7890,"saved settings round trip")
+        let legacyJSON = #"{"cny":false,"exchange":7.2,"kind":"5h","group":"3p","rates":{},"limits":{},"automatic":false}"#
+        let legacyPrefs = try JSONDecoder().decode(Preferences.self, from: Data(legacyJSON.utf8))
+        check(!legacyPrefs.cny && legacyPrefs.exchange == 7.2 && legacyPrefs.proxyMode == .system && legacyPrefs.proxyPort == nil,"legacy settings decode with default proxy")
         testDefaults.removePersistentDomain(forName:suiteName)
+        check(AppVersion("v1.2") > AppVersion("1.1") && AppVersion("1.10") > AppVersion("1.2") && AppVersion("1.1.1") > AppVersion("1.1") && AppVersion("v1.2.0") == AppVersion("1.2"),"version comparison")
+        check((try Updater.proxyDictionary(mode:.system,port:7890)) == nil,"system proxy leaves dictionary nil")
+        let manualProxy = try Updater.proxyDictionary(mode:.manual,port:7897)
+        check(manualProxy?[kCFNetworkProxiesHTTPProxy as String] as? String == "127.0.0.1" && manualProxy?[kCFNetworkProxiesHTTPPort as String] as? Int == 7897,"manual proxy uses localhost port")
+        var caughtBadPort = false
+        do { _ = try Updater.proxyDictionary(mode:.manual,port:0) } catch UpdateError.invalidPort { caughtBadPort = true }
+        check(caughtBadPort,"invalid proxy port rejected")
+        let releaseJSON = """
+        {"tag_name":"v1.3","html_url":"https://github.com/233336666gh/antigravity-ledger/releases/tag/v1.3","body":"Bug fixes","assets":[{"name":"Antigravity-Ledger-Mac.zip","browser_download_url":"https://example.com/app.zip","size":1024}]}
+        """
+        let releaseInfo = try Updater.parseRelease(Data(releaseJSON.utf8))
+        check(releaseInfo.version == "1.3" && releaseInfo.isReleaseAsset && releaseInfo.assetName == "Antigravity-Ledger-Mac.zip" && Updater.isNewer(remote:releaseInfo,current:"1.2",currentBuild:"4"),"parse release asset and detect newer")
+        let plistXML = """
+        <?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>1.2</string><key>CFBundleVersion</key><string>5</string></dict></plist>
+        """
+        let plistInfo = try Updater.parseInfoPlist(Data(plistXML.utf8))
+        check(plistInfo.version == "1.2" && plistInfo.build == "5" && Updater.isNewer(remote:plistInfo,current:"1.2",currentBuild:"4") && !Updater.isNewer(remote:plistInfo,current:"1.2",currentBuild:"5"),"parse Info.plist fallback and compare build")
         check((try? unpack([10,127,1])) == nil && (try? unpack(Array(repeating:255,count:100))) == nil,"truncated and invalid metadata rejected")
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("ledger-test-" + UUID().uuidString)
         try FileManager.default.createDirectory(at:tmp,withIntermediateDirectories:false)

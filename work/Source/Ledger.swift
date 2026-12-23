@@ -126,6 +126,12 @@ struct Limit: Codable, Equatable, Sendable {
     }
 }
 
+enum ProxyMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case system = "system", manual = "manual"
+    var id: String { rawValue }
+    var label: String { self == .system ? "跟随系统代理" : "手动设置端口" }
+}
+
 struct Preferences: Codable, Sendable {
     var cny = true
     var exchange = 7.0
@@ -136,6 +142,27 @@ struct Preferences: Codable, Sendable {
     var limits: [String:Limit] = [:]
     var automatic = true
     var lastSync: Date?
+    var proxyMode = ProxyMode.system
+    var proxyPort: Int?
+    init() {}
+    enum CodingKeys: String, CodingKey {
+        case cny, exchange, kind, group, manual, rates, limits, automatic, lastSync, proxyMode, proxyPort
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        cny = try c.decodeIfPresent(Bool.self, forKey: .cny) ?? true
+        exchange = try c.decodeIfPresent(Double.self, forKey: .exchange) ?? 7.0
+        kind = try c.decodeIfPresent(IntervalKind.self, forKey: .kind) ?? .week
+        group = try c.decodeIfPresent(QuotaGroup.self, forKey: .group) ?? .gemini
+        manual = try c.decodeIfPresent(Date.self, forKey: .manual)
+        rates = try c.decodeIfPresent([String:Rate].self, forKey: .rates) ?? [:]
+        limits = try c.decodeIfPresent([String:Limit].self, forKey: .limits) ?? [:]
+        automatic = try c.decodeIfPresent(Bool.self, forKey: .automatic) ?? true
+        lastSync = try c.decodeIfPresent(Date.self, forKey: .lastSync)
+        proxyMode = try c.decodeIfPresent(ProxyMode.self, forKey: .proxyMode) ?? .system
+        let rawPort = try c.decodeIfPresent(Int.self, forKey: .proxyPort)
+        proxyPort = rawPort.flatMap { (1...65535).contains($0) ? $0 : nil }
+    }
     var key: String { group.rawValue + "-" + kind.rawValue }
     var periodTitle: String { manual == nil ? group.label + " · " + kind.label : "自定义" }
     func start(at now: Date) -> Date? {

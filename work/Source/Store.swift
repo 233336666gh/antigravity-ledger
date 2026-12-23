@@ -17,6 +17,67 @@ import SwiftUI
     private(set) var sharing = ShareResult()
     private(set) var updatingShare = false
     private(set) var leftover: URL?
+    var updateState = UpdateState.idle
+    private var downloadTask: Task<Void, Never>?
+    var hasUpdate: Bool {
+        if case .available = updateState { return true }
+        return false
+    }
+    func checkForUpdate() async {
+        switch updateState {
+        case .checking, .downloading: return
+        default: break
+        }
+        updateState = .checking
+        let result = await Updater.check(mode: prefs.proxyMode, port: prefs.proxyPort)
+        switch result {
+        case .success(let info):
+            if let info {
+                updateState = .available(info)
+            } else {
+                updateState = .upToDate(current: Updater.currentVersion, checkedAt: Date())
+            }
+        case .failure(let error):
+            updateState = .failed(error)
+        }
+    }
+    func downloadUpdate(_ info: UpdateInfo) async {
+        downloadTask?.cancel()
+        updateState = .downloading(info, progress: nil)
+        let mode = prefs.proxyMode
+        let port = prefs.proxyPort
+        let onProgress: @Sendable (Double?) -> Void = { [weak self] progress in
+            Task { @MainActor in
+                guard let self else { return }
+                if case .downloading(let current, _) = self.updateState, current == info {
+                    self.updateState = .downloading(current, progress: progress)
+                }
+            }
+        }
+        let task = Task { [weak self] in
+            let result = await Updater.download(info, mode: mode, port: port, onProgress: onProgress)
+            guard !Task.isCancelled else { return }
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                switch result {
+                case .success(let fileURL):
+                    self.updateState = .downloaded(info, fileURL: fileURL)
+                case .failure(let error):
+                    self.updateState = .failed(error)
+                }
+                self.downloadTask = nil
+            }
+        }
+        downloadTask = task
+        await task.value
+    }
+    func cancelUpdateDownload() {
+        downloadTask?.cancel()
+        downloadTask = nil
+        if case .downloading(let info, _) = updateState {
+            updateState = .available(info)
+        }
+    }
     func publish(to newFolder: ShareFolder? = nil, force: Bool = false) async {
         guard !updatingShare, let target = newFolder ?? folder else { return }
         updatingShare = true

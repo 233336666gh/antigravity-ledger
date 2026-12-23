@@ -17,9 +17,9 @@ import UniformTypeIdentifiers
 #endif
 
 enum Sheet: Identifiable {
-    case period, pricing, sharing, detail(Row)
+    case period, pricing, sharing, update, detail(Row)
     var id: String {
-        switch self { case .sharing: "sharing"; case .period: "period"; case .pricing: "prices"; case .detail(let row): row.id }
+        switch self { case .sharing: "sharing"; case .period: "period"; case .pricing: "prices"; case .update: "update"; case .detail(let row): row.id }
     }
 }
 enum Order: String, CaseIterable {
@@ -156,6 +156,7 @@ struct Dashboard: View {
             ToolbarItemGroup(placement:.primaryAction) {
                 ToolButton(icon:"arrow.clockwise",label:"刷新本地数据",active:store.loading) { Task { await store.refresh() } }.keyboardShortcut("r")
                 ToolButton(icon:"calendar.badge.clock",label:"重置时间") { sheet = .period }
+                ToolButton(icon:store.hasUpdate ? "arrow.down.circle.fill" : "arrow.down.circle",label:store.hasUpdate ? "发现新版本" : "检查更新") { sheet = .update }
                 ToolButton(icon:"gearshape",label:"计价设置") { sheet = .pricing }.keyboardShortcut(",")
             }
         }
@@ -164,6 +165,7 @@ struct Dashboard: View {
             case .sharing: ShareView(store:store)
             case .period: PeriodView(store:store)
             case .pricing: PricingView(store:store)
+            case .update: UpdateView(store:store)
             case .detail(let row): Details(row:row,prefs:prefs,scope:store.scope)
             }
         }
