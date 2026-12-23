@@ -17,6 +17,8 @@ import SwiftUI
     private(set) var sharing = ShareResult()
     private(set) var updatingShare = false
     private(set) var leftover: URL?
+    private(set) var defaultShareIssue: ShareIssue?
+    private var triedDefaultShare = false
     var updateState = UpdateState.idle
     private var downloadTask: Task<Void, Never>?
     private var lastUpdateCheck: Date?
@@ -92,14 +94,42 @@ import SwiftUI
         if result.active && newFolder != nil {
             folder = target
             target.save()
+            ShareFolder.isDisabled = false
+            defaultShareIssue = nil
             leftover = nil
         }
         sharing = result
+    }
+    func connectDefaultShare(manual: Bool = false) async {
+        if !manual {
+            guard folder == nil, !triedDefaultShare, !ShareFolder.isDisabled else { return }
+        }
+        triedDefaultShare = true
+        let probe = await exchange.probe(ShareFolder.defaultURL, parent: ShareFolder.iCloudDriveURL)
+        switch probe {
+        case .success:
+            defaultShareIssue = nil
+            ShareFolder.isDisabled = false
+            await publish(to: ShareFolder(url: ShareFolder.defaultURL), force: true)
+            if !sharing.active {
+                defaultShareIssue = sharing.issue
+            }
+        case .failure(let issue):
+            defaultShareIssue = issue
+            if manual {
+                sharing = ShareResult(issue: issue)
+            }
+        }
+    }
+    func dismissDefaultShareIssue() {
+        defaultShareIssue = nil
     }
     func disconnect() async {
         guard !updatingShare, let current = folder else { return }
         updatingShare = true
         folder = nil
+        ShareFolder.isDisabled = true
+        defaultShareIssue = nil
         UserDefaults.standard.removeObject(forKey:ShareFolder.settingsKey)
         let issue = await exchange.stop(current)
         if issue != nil { leftover = current.file }
@@ -120,7 +150,11 @@ import SwiftUI
         now = Date()
         checked = now
         loading = false
-        await publish(force:force)
+        if folder != nil {
+            await publish(force:force)
+        } else if !triedDefaultShare && !ShareFolder.isDisabled {
+            await connectDefaultShare(manual:false)
+        }
     }
     func sync() async {
         guard !syncing else { return }

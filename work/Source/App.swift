@@ -84,6 +84,29 @@ struct Dashboard: View {
         VStack(spacing:15) {
             stats(report)
             if store.folder != nil { PartnerLine(store:store) { sheet = .sharing } }
+            else if let issue = store.defaultShareIssue {
+                HStack(spacing: 10) {
+                    Image(systemName: issue == .permission ? "exclamationmark.lock.fill" : "folder.badge.questionmark")
+                        .foregroundStyle(.orange)
+                    Text(issue.message)
+                        .font(.callout)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Button("去处理") { sheet = .sharing }
+                        .buttonStyle(.link)
+                    Button {
+                        store.dismissDefaultShareIssue()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("忽略提示")
+                }
+                .padding(.horizontal, 16).padding(.vertical, 10)
+                .panel(12)
+            }
             if let error = store.snapshot.error ?? store.snapshot.warnings.first {
                 Label(error,systemImage:"exclamationmark.triangle").foregroundStyle(.orange).frame(maxWidth:.infinity,alignment:.leading)
             }

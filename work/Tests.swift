@@ -129,6 +129,30 @@ func hex(_ values: [UInt8]) -> String { values.map { String(format:"%02x",$0) }.
         try FileManager.default.createDirectory(at:fakeFolder,withIntermediateDirectories:false)
         let nonempty = await Exchange().run(outsider,snapshot:ta,first:true)
         check(nonempty.issue == .notDedicated,"refuse non-dedicated folder")
+        check(ShareFolder.defaultURL.path.hasSuffix("Library/Mobile Documents/com~apple~CloudDocs/antigravity 统计"),"default iCloud share folder path")
+        check(ShareIssue.from(NSError(domain:NSCocoaErrorDomain,code:NSFileReadNoPermissionError)) == .permission,"Cocoa no-permission mapped")
+        check(ShareIssue.from(NSError(domain:NSPOSIXErrorDomain,code:Int(EACCES))) == .permission,"POSIX EACCES mapped")
+        check(ShareIssue.from(NSError(domain:NSCocoaErrorDomain,code:NSFileReadNoSuchFileError)) == .notFound,"Cocoa no-such-file mapped")
+        check(ShareIssue.from(NSError(domain:NSPOSIXErrorDomain,code:Int(ENOENT))) == .notFound,"POSIX ENOENT mapped")
+        let probeEmpty = tmp.appendingPathComponent("probe-empty")
+        try FileManager.default.createDirectory(at:probeEmpty,withIntermediateDirectories:false)
+        let probeOk = await Exchange().probe(probeEmpty,parent:tmp)
+        if case .success = probeOk { check(true,"probe readable empty dir succeeds") }
+        else { fatalError("Expected probe success") }
+        let probeMissing = await Exchange().probe(tmp.appendingPathComponent("missing-child"),parent:tmp)
+        if case .failure(.notFound) = probeMissing { check(true,"probe missing child inside readable parent returns notFound") }
+        else { fatalError("Expected probe notFound") }
+        let probeDenied = tmp.appendingPathComponent("probe-denied")
+        try FileManager.default.createDirectory(at:probeDenied,withIntermediateDirectories:false)
+        try FileManager.default.setAttributes([.posixPermissions:0o000],ofItemAtPath:probeDenied.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions:0o700],ofItemAtPath:probeDenied.path) }
+        let deniedResult = await Exchange().probe(probeDenied,parent:tmp)
+        if case .failure(.permission) = deniedResult { check(true,"probe unreadable dir returns permission") }
+        else { fatalError("Expected probe permission for unreadable dir") }
+        let deniedChildResult = await Exchange().probe(probeDenied.appendingPathComponent("child"),parent:probeDenied)
+        if case .failure(.permission) = deniedChildResult { check(true,"probe missing child inside unreadable parent returns permission") }
+        else { fatalError("Expected probe permission for unreadable parent") }
+        try FileManager.default.setAttributes([.posixPermissions:0o700],ofItemAtPath:probeDenied.path)
         let path = fakeFolder.appendingPathComponent("test.db")
         var db: OpaquePointer?
         check(sqlite3_open(path.path,&db) == SQLITE_OK,"synthetic database")

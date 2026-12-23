@@ -56,6 +56,19 @@ struct ShareFolder: Codable, Equatable, Sendable {
     var filename: String { "AG-Ledger-" + member.uuidString + ".json" }
     var file: URL { url.appendingPathComponent(filename) }
     static let settingsKey = "ledger.sharing.v1"
+    static let defaultFolderName = "antigravity 统计"
+    static let disabledKey = "ledger.sharing.disabled.v1"
+    static var iCloudDriveURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs", isDirectory: true)
+    }
+    static var defaultURL: URL {
+        iCloudDriveURL.appendingPathComponent(defaultFolderName, isDirectory: true)
+    }
+    static var isDisabled: Bool {
+        get { UserDefaults.standard.bool(forKey: disabledKey) }
+        set { UserDefaults.standard.set(newValue, forKey: disabledKey) }
+    }
     func save() {
         if let data = try? JSONEncoder().encode(self) { UserDefaults.standard.set(data,forKey:Self.settingsKey) }
     }
@@ -67,10 +80,12 @@ struct ShareFolder: Codable, Equatable, Sendable {
 }
 
 enum ShareIssue: Error, Sendable, Equatable {
-    case folder, crowded, invalid, download, write, remove, local, notDedicated
+    case folder, permission, notFound, crowded, invalid, download, write, remove, local, notDedicated
     var message: String {
         switch self {
         case .folder: "无法访问文件夹，请检查云盘和文件夹权限。"
+        case .permission: "无法访问共享目录「antigravity 统计」，请检查是否尚未授予本应用访问 iCloud 云盘/文件夹的权限。"
+        case .notFound: "未找到默认目录「iCloud 云盘/antigravity 统计」或无法访问，请确认是否已加入共享、开启 iCloud 同步，或检查是否尚未授予访问权限。"
         case .crowded: "发现多份对方摘要，已暂停写入。请使用仅供两人共享的文件夹。"
         case .invalid: "摘要格式异常，请检查共享文件。"
         case .download: "正在等待云盘下载对方的摘要。"
@@ -79,6 +94,28 @@ enum ShareIssue: Error, Sendable, Equatable {
         case .local: "本机记录暂时不可用，已暂停发布。"
         case .notDedicated: "请使用空文件夹，或只含另一位账本摘要的专用文件夹。"
         }
+    }
+    static func from(_ error: Error, depth: Int = 0) -> ShareIssue {
+        let ns = error as NSError
+        if ns.domain == NSCocoaErrorDomain {
+            if ns.code == NSFileReadNoPermissionError || ns.code == NSFileWriteNoPermissionError {
+                return .permission
+            }
+            if ns.code == NSFileReadNoSuchFileError || ns.code == NSFileNoSuchFileError {
+                return .notFound
+            }
+        } else if ns.domain == NSPOSIXErrorDomain {
+            if ns.code == Int(EPERM) || ns.code == Int(EACCES) {
+                return .permission
+            }
+            if ns.code == Int(ENOENT) {
+                return .notFound
+            }
+        }
+        if depth < 4, let underlying = ns.userInfo[NSUnderlyingErrorKey] as? Error {
+            return from(underlying, depth: depth + 1)
+        }
+        return .folder
     }
 }
 
@@ -141,8 +178,31 @@ actor Exchange {
             }
             result.active = true
         } catch let issue as ShareIssue { result.issue = issue }
-        catch { result.issue = .folder }
+        catch { result.issue = ShareIssue.from(error) }
         return result
+    }
+    func probe(_ url: URL, parent: URL? = nil) -> Result<Void, ShareIssue> {
+        do {
+            let attrs = try url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            guard attrs.isDirectory == true, attrs.isSymbolicLink != true else { return .failure(.folder) }
+            _ = try fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+            return .success(())
+        } catch let issue as ShareIssue {
+            return .failure(issue)
+        } catch {
+            let issue = ShareIssue.from(error)
+            if issue == .permission { return .failure(.permission) }
+            if issue == .notFound {
+                let base = parent ?? url.deletingLastPathComponent()
+                do {
+                    _ = try fm.contentsOfDirectory(at: base, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+                } catch {
+                    if ShareIssue.from(error) == .permission { return .failure(.permission) }
+                }
+                return .failure(.notFound)
+            }
+            return .failure(issue)
+        }
     }
     func stop(_ folder: ShareFolder) -> ShareIssue? {
         stopped.insert(folder.member)

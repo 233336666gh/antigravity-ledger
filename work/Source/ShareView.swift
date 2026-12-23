@@ -64,16 +64,31 @@ struct ShareView: View {
                     step(3,"双方在账本里选择这个文件夹","分别点“开启共享”。无需共用 Apple 或 Google 账号。")
                 }.padding(17).frame(maxWidth:.infinity,alignment:.leading).panel(13)
                 HStack {
+                    Button("尝试访问默认目录") {
+                        Task { await store.refresh(); await store.connectDefaultShare(manual: true) }
+                    }.disabled(store.updatingShare || store.loading)
                     Button("选择共享文件夹…") { choose() }.disabled(store.updatingShare)
                     if let chosen {
                         Text(chosen.lastPathComponent).lineLimit(1).truncationMode(.middle).help(chosen.path)
-                    } else { Text("尚未选择").foregroundStyle(.secondary) }
+                    } else { Text("默认：iCloud 云盘 / \(ShareFolder.defaultFolderName)").font(.footnote).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
                     Spacer()
                     if let url = URL(string:"https://support.apple.com/zh-cn/guide/mac-help/mchl91854a7a/mac") { Link("共享指南 ↗",destination:url) }
                 }
             }
-            if let issue = store.sharing.issue {
-                Label(issue.message,systemImage:"exclamationmark.circle").foregroundStyle(.orange).fixedSize(horizontal:false,vertical:true)
+            if let issue = store.sharing.issue ?? store.defaultShareIssue {
+                VStack(alignment:.leading,spacing:6) {
+                    Label(issue.message,systemImage:issue == .permission ? "lock.trianglebadge.exclamationmark" : "exclamationmark.circle")
+                        .foregroundStyle(.orange).fixedSize(horizontal:false,vertical:true)
+                    if issue == .permission || issue == .notFound {
+                        Text("可在「系统设置 → 隐私与安全性 → 文件与文件夹」中确认已允许「Antigravity 账本」访问 iCloud 云盘，或点击「选择共享文件夹…」手动授权。")
+                            .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                        Button("打开系统隐私与安全性设置") {
+                            if let url = URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders") {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }.controlSize(.small)
+                    }
+                }
             }
             if let file = store.leftover {
                 Text(file.path).textSelection(.enabled).font(.footnote).lineLimit(3)
