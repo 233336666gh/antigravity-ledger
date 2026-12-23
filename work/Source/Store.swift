@@ -23,7 +23,10 @@ import Darwin
     private var lastObservedAccount: String?
     private var lastObservedAt: Date?
     private let exchange = Exchange()
+    private let cloudExchange = CloudExchange()
+    private(set) var cloudRoom = CloudRoom.load()
     private(set) var folder = ShareFolder.load()
+    var isSharingActive: Bool { cloudRoom != nil || folder != nil }
     private(set) var sharing = ShareResult()
     private(set) var updatingShare = false
     private(set) var leftover: URL?
@@ -120,7 +123,8 @@ import Darwin
         await task.value
     }
     func restartAndApplyUpdate() {
-        guard case .readyToRestart(_, let stagedApp, let stagingDir) = updateState else { return }
+        guard case .readyToRestart(let info, let stagedApp, let stagingDir) = updateState else { return }
+        updateState = .restarting(info)
         do {
             UserDefaults.standard.synchronize()
             try Updater.applyAndRelaunch(stagedApp: stagedApp, stagingDir: stagingDir)
@@ -140,7 +144,49 @@ import Darwin
             updateState = .available(info)
         }
     }
+    func syncCloud(force: Bool = false) async {
+        guard !updatingShare, let room = cloudRoom else { return }
+        updatingShare = true
+        defer { updatingShare = false }
+        let available = snapshot.error == nil && snapshot.warnings.isEmpty
+        let fullReport = Report(snapshot, prefs: prefs, now: now, scope: .all, accountFilter: .all, events: accountEvents)
+        let totals = available ? checked.map { SharedTotals(report: fullReport, checked: $0) } : nil
+        sharing = await cloudExchange.sync(room, snapshot: totals, force: force, proxyMode: prefs.proxyMode, proxyPort: prefs.proxyPort)
+    }
+    @discardableResult
+    func connectCloud(code: String, endpoint: URL = CloudRoom.defaultEndpoint) async -> Bool {
+        guard !updatingShare, let normalized = CloudRoom.normalizeCode(code) else {
+            sharing = ShareResult(issue: .invalid)
+            return false
+        }
+        updatingShare = true
+        defer { updatingShare = false }
+        let room = CloudRoom(endpoint: endpoint, code: normalized)
+        let available = snapshot.error == nil && snapshot.warnings.isEmpty
+        let fullReport = Report(snapshot, prefs: prefs, now: now, scope: .all, accountFilter: .all, events: accountEvents)
+        let totals = available ? checked.map { SharedTotals(report: fullReport, checked: $0) } : nil
+        let result = await cloudExchange.sync(room, snapshot: totals, force: true, proxyMode: prefs.proxyMode, proxyPort: prefs.proxyPort)
+        sharing = result
+        guard result.active else { return false }
+        if let oldFolder = folder {
+            _ = await exchange.stop(oldFolder)
+            folder = nil
+            UserDefaults.standard.removeObject(forKey: ShareFolder.settingsKey)
+        }
+        ShareFolder.isDisabled = true
+        defaultShareIssue = nil
+        waitingForDefaultShare = false
+        repairedUnsharedDefaultFolder = false
+        leftover = nil
+        cloudRoom = room
+        room.save()
+        return true
+    }
     func publish(to newFolder: ShareFolder? = nil, force: Bool = false) async {
+        if newFolder == nil, cloudRoom != nil {
+            await syncCloud(force: force)
+            return
+        }
         guard !updatingShare, let target = newFolder ?? folder else { return }
         updatingShare = true
         defer { updatingShare = false }
@@ -149,6 +195,11 @@ import Darwin
         let totals = available ? checked.map { SharedTotals(report:fullReport,checked:$0) } : nil
         let result = await exchange.run(target,snapshot:totals,first:newFolder != nil,force:force)
         if result.active && newFolder != nil {
+            if let oldRoom = cloudRoom {
+                cloudRoom = nil
+                CloudRoom.clear()
+                _ = await cloudExchange.disconnect(oldRoom, proxyMode: prefs.proxyMode, proxyPort: prefs.proxyPort)
+            }
             folder = target
             target.save()
             ShareFolder.isDisabled = false
@@ -255,6 +306,16 @@ import Darwin
         repairedUnsharedDefaultFolder = false
     }
     func disconnect() async {
+        if let room = cloudRoom {
+            guard !updatingShare else { return }
+            updatingShare = true
+            cloudRoom = nil
+            CloudRoom.clear()
+            let issue = await cloudExchange.disconnect(room, proxyMode: prefs.proxyMode, proxyPort: prefs.proxyPort)
+            sharing = ShareResult(issue: issue)
+            updatingShare = false
+            return
+        }
         guard !updatingShare, let current = folder else { return }
         updatingShare = true
         folder = nil
@@ -387,6 +448,10 @@ import Darwin
         checked = now
         recordAccounts(for: updated, activeAccount: detected, events: events, now: now)
         loading = false
+        if cloudRoom != nil {
+            await syncCloud(force: force)
+            return
+        }
         if await repairUnsharedDefaultIfNeeded() { return }
         if folder != nil {
             await publish(force:force)

@@ -89,6 +89,7 @@ enum UpdateState: Equatable, Sendable {
     case downloading(UpdateInfo, progress: Double?)
     case preparing(UpdateInfo)
     case readyToRestart(UpdateInfo, stagedAppURL: URL, stagingDir: URL)
+    case restarting(UpdateInfo)
     case downloaded(UpdateInfo, fileURL: URL)
     case failed(UpdateError)
 }
@@ -607,6 +608,7 @@ enum Updater {
     /bin/rm -rf "$STAGING_DIR" 2>/dev/null || true
 
     if [ "${SKIP_RELAUNCH:-0}" != "1" ]; then
+      /bin/sleep 0.3
       /usr/bin/open "$TARGET_APP" 2>/dev/null || true
     fi
     exit 0

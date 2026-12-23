@@ -26,7 +26,7 @@ struct UpdateView: View {
 
     private var busy: Bool {
         switch store.updateState {
-        case .checking, .downloading, .preparing: return true
+        case .checking, .downloading, .preparing, .restarting: return true
         default: return false
         }
     }
@@ -180,6 +180,12 @@ struct UpdateView: View {
                 HStack(spacing: 10) {
                     ProgressView().controlSize(.small)
                     Text("正在解压并校验 v\(info.version) 安装包…")
+                        .font(.headline)
+                }
+            case .restarting(let info):
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text("正在退出旧版并重启 v\(info.version)…")
                         .font(.headline)
                 }
             case .readyToRestart(let info, _, _):

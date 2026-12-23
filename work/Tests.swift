@@ -231,7 +231,18 @@ func hex(_ values: [UInt8]) -> String { values.map { String(format:"%02x",$0) }.
             try await Task.sleep(for: .milliseconds(100))
         }
         check(swapped,"applyAndRelaunch atomically swaps app and cleans staging dir")
-        check(!Updater.relaunchScript.contains("open -n") && Updater.relaunchScript.contains("kill -TERM"),"relaunch script ensures old process exits and avoids open -n")
+        check(!Updater.relaunchScript.contains("open -n") && Updater.relaunchScript.contains("kill -TERM") && Updater.relaunchScript.contains("sleep 0.3"),"relaunch script ensures old process exits and avoids open -n")
+        let generatedCode = CloudRoom.generateCode()
+        check(generatedCode.hasPrefix("ag-") && CloudRoom.normalizeCode(generatedCode) == generatedCode && generatedCode.count >= 16,"cloud room code generator produces valid code")
+        check(CloudRoom.normalizeCode("  ag-1234-5678-abcd  ") == "ag-1234-5678-abcd" && CloudRoom.normalizeCode("short") == nil && CloudRoom.normalizeCode("../bad-room-code") == nil && CloudRoom.normalizeCode("has spaces inside") == nil,"cloud room code validation")
+        let cloudSuiteName = "local.cloud.test." + UUID().uuidString
+        let cloudDefaults = UserDefaults(suiteName: cloudSuiteName)!
+        let testRoom = CloudRoom(code: generatedCode)
+        testRoom.save(cloudDefaults)
+        check(CloudRoom.load(cloudDefaults) == testRoom,"cloud room round trip")
+        CloudRoom.clear(cloudDefaults)
+        check(CloudRoom.load(cloudDefaults) == nil,"cloud room clear")
+        cloudDefaults.removePersistentDomain(forName: cloudSuiteName)
         let plistXML = """
         <?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>1.2</string><key>CFBundleVersion</key><string>5</string></dict></plist>
         """

@@ -109,20 +109,21 @@ struct ShareFolder: Codable, Equatable, Sendable {
 }
 
 enum ShareIssue: Error, Sendable, Equatable {
-    case folder, permission, notFound, notShared, crowded, invalid, download, write, remove, local, notDedicated
+    case folder, permission, notFound, notShared, crowded, invalid, download, write, remove, local, notDedicated, cloud
     var message: String {
         switch self {
         case .folder: "无法访问文件夹，请检查云盘和文件夹权限。"
         case .permission: "无法访问共享目录「antigravity 统计」，请检查是否尚未授予本应用访问 iCloud 云盘/文件夹的权限。"
         case .notFound: "未找到默认目录「iCloud 云盘/antigravity 统计」或无法访问，请确认是否已加入共享、开启 iCloud 同步，或检查是否尚未授予访问权限。"
         case .notShared: "当前 iCloud 中的「antigravity 统计」是未共享的本地文件夹（仅本机可见）。如含其他文件请先移走或改名，再重新加入共享。"
-        case .crowded: "发现多份对方摘要，已暂停写入。请使用仅供两人共享的文件夹。"
+        case .crowded: "发现多份对方摘要，已暂停写入。请使用仅供两人共享的房间或文件夹。"
         case .invalid: "摘要格式异常，请检查共享文件。"
         case .download: "正在等待云盘下载对方的摘要。"
         case .write: "无法写入，请确认双方都拥有编辑权限。"
         case .remove: "已停止更新，但未能移除原摘要。请在共享文件夹中手动移除。"
         case .local: "本机记录暂时不可用，已暂停发布。"
         case .notDedicated: "请使用空文件夹，或只含另一位账本摘要的专用文件夹。"
+        case .cloud: "云同步暂时不可用，请检查网络或代理设置。"
         }
     }
     static func from(_ error: Error, depth: Int = 0) -> ShareIssue {
@@ -321,5 +322,120 @@ actor Exchange {
             }
             return nil
         } catch { return .remove }
+    }
+}
+
+struct CloudRoom: Codable, Equatable, Sendable {
+    let endpoint: URL
+    let code: String
+    let member: UUID
+    init(endpoint: URL = Self.defaultEndpoint, code: String, member: UUID = UUID()) {
+        self.endpoint = endpoint
+        self.code = code
+        self.member = member
+    }
+    static let settingsKey = "ledger.cloud.room.v1"
+    static let defaultEndpoint = URL(string: "https://antigravity-ledger-sync.vercel.app/api/sync")!
+    static func normalizeCode(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (12...64).contains(trimmed.count) else { return nil }
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
+        guard trimmed.unicodeScalars.allSatisfy({ allowed.contains($0) }) else { return nil }
+        return trimmed
+    }
+    static func generateCode() -> String {
+        let alphabet = Array("abcdefghjkmnpqrstuvwxyz23456789")
+        var rng = SystemRandomNumberGenerator()
+        var groups: [String] = []
+        for _ in 0..<4 {
+            var s = ""
+            for _ in 0..<4 {
+                s.append(alphabet[Int.random(in: 0..<alphabet.count, using: &rng)])
+            }
+            groups.append(s)
+        }
+        return "ag-" + groups.joined(separator: "-")
+    }
+    func save(_ defaults: UserDefaults = .standard) {
+        if let data = try? JSONEncoder().encode(self) {
+            defaults.set(data, forKey: Self.settingsKey)
+        }
+    }
+    static func load(_ defaults: UserDefaults = .standard) -> Self? {
+        guard let data = defaults.data(forKey: settingsKey),
+              let decoded = try? JSONDecoder().decode(Self.self, from: data),
+              let scheme = decoded.endpoint.scheme?.lowercased(),
+              scheme == "https" || scheme == "http",
+              normalizeCode(decoded.code) != nil else { return nil }
+        return decoded
+    }
+    static func clear(_ defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: settingsKey)
+    }
+}
+
+actor CloudExchange {
+    private struct SyncRequestBody: Encodable {
+        let member: String
+        let totals: SharedTotals?
+        let force: Bool
+    }
+    private struct SyncResponseBody: Decodable {
+        let ok: Bool
+        let partner: SharedTotals?
+        let written: Date?
+    }
+    func sync(_ room: CloudRoom, snapshot: SharedTotals?, force: Bool, proxyMode: ProxyMode, proxyPort: Int?) async -> ShareResult {
+        let session: URLSession
+        do {
+            session = try Updater.makeSession(mode: proxyMode, port: proxyPort, timeout: 15)
+        } catch {
+            return ShareResult(issue: .cloud)
+        }
+        defer { session.invalidateAndCancel() }
+        var request = URLRequest(url: room.endpoint)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(room.code, forHTTPHeaderField: "x-room-code")
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        guard let body = try? encoder.encode(SyncRequestBody(member: room.member.uuidString, totals: snapshot, force: force)) else {
+            return ShareResult(issue: .local)
+        }
+        request.httpBody = body
+        do {
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse else { return ShareResult(issue: .cloud) }
+            if http.statusCode == 409 { return ShareResult(issue: .crowded) }
+            guard http.statusCode == 200 else { return ShareResult(issue: .cloud) }
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            let decoded = try decoder.decode(SyncResponseBody.self, from: data)
+            return ShareResult(partner: decoded.partner, issue: nil, written: decoded.written, active: decoded.ok)
+        } catch {
+            return ShareResult(issue: .cloud)
+        }
+    }
+    func disconnect(_ room: CloudRoom, proxyMode: ProxyMode, proxyPort: Int?) async -> ShareIssue? {
+        let session: URLSession
+        do {
+            session = try Updater.makeSession(mode: proxyMode, port: proxyPort, timeout: 10)
+        } catch {
+            return .remove
+        }
+        defer { session.invalidateAndCancel() }
+        var comps = URLComponents(url: room.endpoint, resolvingAgainstBaseURL: false)
+        comps?.queryItems = [URLQueryItem(name: "member", value: room.member.uuidString)]
+        guard let url = comps?.url else { return .remove }
+        var request = URLRequest(url: url)
+        request.httpMethod = "DELETE"
+        request.setValue(room.code, forHTTPHeaderField: "x-room-code")
+        do {
+            let (_, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return .remove }
+            return nil
+        } catch {
+            return .remove
+        }
     }
 }

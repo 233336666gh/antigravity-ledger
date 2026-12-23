@@ -98,7 +98,7 @@ struct Dashboard: View {
         let visible = hidden && !expanded ? rows.filter { !$0.chat.notes.contains("旧版 .pb 无用量明细") || !$0.chat.calls.isEmpty } : rows
         VStack(spacing:15) {
             stats(report)
-            if store.folder != nil { PartnerLine(store:store) { sheet = .sharing } }
+            if store.isSharingActive { PartnerLine(store:store) { sheet = .sharing } }
             else if let issue = store.defaultShareIssue {
                 if issue == .notFound && ShareFolder.defaultInviteURL != nil {
                     let message: String = {
@@ -337,7 +337,7 @@ struct Dashboard: View {
             }
             ToolbarItem(placement:.primaryAction) {
                 Button { sheet = .sharing } label: {
-                    Label("双人共享",systemImage:store.folder == nil ? "person.2" : "person.2.fill").labelStyle(.titleAndIcon)
+                    Label("双人共享",systemImage:store.isSharingActive ? "person.2.fill" : "person.2").labelStyle(.titleAndIcon)
                 }.help("双人共享")
             }
             ToolbarItemGroup(placement:.primaryAction) {
