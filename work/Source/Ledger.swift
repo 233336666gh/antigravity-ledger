@@ -126,6 +126,77 @@ struct Limit: Codable, Equatable, Sendable {
     }
 }
 
+struct QuotaUsage: Equatable, Sendable {
+    let remainingFraction: Double
+    let usedFraction: Double
+    let myUSD: Double?
+    let partnerUSD: Double?
+    let myShareRatio: Double?
+    let myEstimatedFraction: Double?
+
+    init?(limit: Limit?, interval: IntervalKind, now: Date, manualStart: Date?, myAmount: Amount?, partnerUSD: Double?) {
+        guard manualStart == nil,
+              let limit,
+              limit.start(interval, now: now) != nil,
+              let rawRemaining = limit.fraction,
+              rawRemaining.isFinite else { return nil }
+        let remaining = min(1.0, max(0.0, rawRemaining))
+        let used = min(1.0, max(0.0, 1.0 - remaining))
+        remainingFraction = remaining
+        usedFraction = used
+
+        if let myAmount, myAmount.hasPrice, myAmount.usd.isFinite,
+           let rawPartner = partnerUSD, rawPartner.isFinite, rawPartner >= 0 {
+            let mine = max(0.0, myAmount.usd)
+            let other = max(0.0, rawPartner)
+            let combined = mine + other
+            myUSD = mine
+            self.partnerUSD = other
+            if combined > 0 {
+                let ratio = mine / combined
+                myShareRatio = ratio
+                myEstimatedFraction = used * ratio
+            } else if used == 0 {
+                myShareRatio = 0
+                myEstimatedFraction = 0
+            } else {
+                myShareRatio = nil
+                myEstimatedFraction = nil
+            }
+        } else {
+            myUSD = nil
+            self.partnerUSD = nil
+            myShareRatio = nil
+            myEstimatedFraction = nil
+        }
+    }
+
+    static func percent(_ value: Double) -> String {
+        guard value.isFinite else { return "0%" }
+        let clamped = min(1.0, max(0.0, value))
+        let normalized = clamped < 0.0005 ? 0.0 : clamped
+        return normalized.formatted(.percent.locale(Locale(identifier: "en_US")).precision(.fractionLength(0...1)))
+    }
+
+    var summary: String {
+        if let mine = myEstimatedFraction {
+            return "已用 " + Self.percent(usedFraction) + "（自己约 " + Self.percent(mine) + "）"
+        }
+        return "已用 " + Self.percent(usedFraction)
+    }
+
+    func detail(prefs: Preferences) -> String {
+        var text = "已用 \(Self.percent(usedFraction))（剩余 \(Self.percent(remainingFraction))）"
+        if let mine = myEstimatedFraction,
+           let myUSD,
+           let partnerUSD,
+           let ratio = myShareRatio {
+            text += " · 按金额估算：我 \(prefs.money(myUSD)) / 合计 \(prefs.money(myUSD + partnerUSD))（占比 \(Self.percent(ratio))）→ 自己约用 \(Self.percent(mine))"
+        }
+        return text
+    }
+}
+
 enum ProxyMode: String, Codable, CaseIterable, Identifiable, Sendable {
     case system = "system", manual = "manual"
     var id: String { rawValue }

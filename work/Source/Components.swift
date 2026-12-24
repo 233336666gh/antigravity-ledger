@@ -52,6 +52,7 @@ struct Tile: View {
     let label: String
     let value: String
     let info: String
+    var quota: QuotaUsage? = nil
     var accent = Color.inkBlue
     var featured = false
     var action: String?
@@ -78,13 +79,42 @@ struct Tile: View {
             Spacer()
             Text(value).digits(value == "待同步" ? 25 : 34,weight:.semibold).lineLimit(1).minimumScaleFactor(0.55)
                 .textSelection(.enabled).padding(.vertical,2)
+            if let quota {
+                VStack(alignment:.leading,spacing:5) {
+                    Text(quota.summary)
+                        .font(.system(size:12,weight:.medium)).monospacedDigit()
+                        .foregroundStyle(featured ? Color.white.opacity(0.95) : .primary)
+                        .lineLimit(1).minimumScaleFactor(0.78)
+                    GeometryReader { geometry in
+                        let w = max(0, geometry.size.width)
+                        ZStack(alignment:.leading) {
+                            Capsule().fill(featured ? Color.white.opacity(0.22) : Color.secondary.opacity(0.14))
+                            if quota.usedFraction > 0 {
+                                Capsule()
+                                    .fill(quota.myEstimatedFraction != nil
+                                        ? (featured ? Color.white.opacity(0.48) : accent.opacity(0.35))
+                                        : (featured ? Color.white.opacity(0.92) : accent))
+                                    .frame(width: w * quota.usedFraction)
+                            }
+                            if let mine = quota.myEstimatedFraction, mine > 0 {
+                                Capsule()
+                                    .fill(featured ? Color.white : accent)
+                                    .frame(width: w * mine)
+                            }
+                        }
+                        .clipShape(Capsule())
+                    }
+                    .frame(height:4)
+                }
+                .padding(.top,4)
+            }
             Spacer()
             Text(info).font(.system(size:12)).foregroundStyle(featured ? Color.white.opacity(0.86) : Color.secondary)
                 .lineLimit(1).minimumScaleFactor(0.8)
         }
         .foregroundStyle(featured ? Color.white : .primary)
-        .padding(.horizontal,20).padding(.vertical,17)
-        .frame(maxWidth:.infinity,minHeight:139,maxHeight:139,alignment:.leading)
+        .padding(.horizontal,20).padding(.vertical,15)
+        .frame(maxWidth:.infinity,minHeight:156,maxHeight:156,alignment:.leading)
         .background {
             if featured {
                 LinearGradient(colors:[Color(red:0.11,green:0.26,blue:0.78),Color(red:0.18,green:0.38,blue:0.94),Color(red:0.33,green:0.55,blue:1)], startPoint:.topLeading,endPoint:.bottomTrailing)

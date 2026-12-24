@@ -358,6 +358,30 @@ func hex(_ values: [UInt8]) -> String { values.map { String(format:"%02x",$0) }.
         check(await reader.load().calls.count == 1,"uncommitted records not counted")
         sql("COMMIT")
         check(await reader.load().calls.count == 2,"new committed call detected")
+        let activeLimit = Limit(end: time.addingTimeInterval(3600), fraction: 0.6)
+        func priced(_ usd: Double) -> Amount {
+            var a = Amount(); a.input = usd; a.count = usd > 0 ? 1 : 0; return a
+        }
+        let q1 = QuotaUsage(limit: activeLimit, interval: .week, now: time, manualStart: nil, myAmount: priced(30), partnerUSD: 10)
+        check(q1 != nil && abs((q1?.usedFraction ?? -1) - 0.4) < 1e-9 && abs((q1?.myShareRatio ?? -1) - 0.75) < 1e-9 && abs((q1?.myEstimatedFraction ?? -1) - 0.3) < 1e-9 && q1?.summary == "已用 40%（自己约 30%）","quota usage 30/10 split")
+        let q2 = QuotaUsage(limit: Limit(end: time.addingTimeInterval(3600), fraction: 0.575), interval: .five, now: time, manualStart: nil, myAmount: priced(2), partnerUSD: 1)
+        check(q2?.summary == "已用 42.5%（自己约 28.3%）","quota usage fractional rounding")
+        let q3 = QuotaUsage(limit: activeLimit, interval: .week, now: time, manualStart: nil, myAmount: priced(30), partnerUSD: nil)
+        check(q3 != nil && q3?.myEstimatedFraction == nil && q3?.summary == "已用 40%","quota usage without partner")
+        let q4 = QuotaUsage(limit: Limit(end: time.addingTimeInterval(3600), fraction: 0.8), interval: .week, now: time, manualStart: nil, myAmount: priced(0), partnerUSD: 20)
+        check(q4?.myEstimatedFraction == 0.0 && q4?.summary == "已用 20%（自己约 0%）","quota usage zero local spend with partner spend")
+        let q5 = QuotaUsage(limit: Limit(end: time.addingTimeInterval(3600), fraction: 0.5), interval: .week, now: time, manualStart: nil, myAmount: priced(0), partnerUSD: 0)
+        check(q5 != nil && q5?.myEstimatedFraction == nil && q5?.summary == "已用 50%","quota usage zero combined spend with nonzero used")
+        let q6 = QuotaUsage(limit: Limit(end: time.addingTimeInterval(3600), fraction: 1.0), interval: .week, now: time, manualStart: nil, myAmount: priced(0), partnerUSD: 0)
+        check(q6?.myEstimatedFraction == 0.0 && q6?.summary == "已用 0%（自己约 0%）","quota usage zero combined spend with zero used")
+        check(QuotaUsage(limit: activeLimit, interval: .week, now: time, manualStart: time.addingTimeInterval(-60), myAmount: priced(10), partnerUSD: 10) == nil,"quota usage nil when manual start set")
+        check(QuotaUsage(limit: Limit(end: time.addingTimeInterval(-60), fraction: 0.6), interval: .week, now: time, manualStart: nil, myAmount: priced(10), partnerUSD: 10) == nil,"quota usage nil when limit expired")
+        check(QuotaUsage(limit: Limit(end: time.addingTimeInterval(3600), fraction: nil), interval: .week, now: time, manualStart: nil, myAmount: priced(10), partnerUSD: 10) == nil,"quota usage nil when fraction missing")
+        var unpriced = Amount(); unpriced.count = 2; unpriced.missing = 2
+        let q9 = QuotaUsage(limit: activeLimit, interval: .week, now: time, manualStart: nil, myAmount: unpriced, partnerUSD: 10)
+        check(q9 != nil && abs((q9?.usedFraction ?? -1) - 0.4) < 1e-9 && q9?.myEstimatedFraction == nil,"quota usage keeps used fraction when local calls unpriced")
+        let q1Detail = q1?.detail(prefs: Preferences()) ?? ""
+        check(q1Detail.contains("已用") && q1Detail.contains("自己约用"),"quota usage detail includes used and personal estimate")
         if CommandLine.arguments.contains("--real") {
             let source = LocalReader()
             let actual = await source.load(force:true)

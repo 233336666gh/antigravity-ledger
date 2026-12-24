@@ -306,6 +306,8 @@ struct ShareView: View {
         VStack(alignment:.leading,spacing:14) {
             let report = store.report
             let other = store.sharing.partner
+            let weeklyQuota = store.snapshot.error == nil ? store.quotaUsage(for: .week, report: report) : nil
+            let fiveQuota = store.snapshot.error == nil ? store.quotaUsage(for: .five, report: report) : nil
             Grid(alignment:.trailing,horizontalSpacing:20,verticalSpacing:13) {
                 GridRow {
                     Text("用量").gridColumnAlignment(.leading)
@@ -321,6 +323,30 @@ struct ShareView: View {
                     Text(store.checked.map { stamp($0,"MM/dd HH:mm:ss") } ?? "—")
                     Text(other.map { stamp($0.updatedAt,"MM/dd HH:mm:ss") } ?? "—")
                 }.font(.callout).foregroundStyle(.secondary)
+            }
+            if weeklyQuota != nil || fiveQuota != nil {
+                Divider()
+                VStack(alignment:.leading,spacing:8) {
+                    Text("官方额度与个人占比估算").font(.subheadline.weight(.medium))
+                    if let weeklyQuota {
+                        HStack {
+                            Text("周额度").foregroundStyle(.secondary)
+                            Spacer()
+                            Text(weeklyQuota.summary).digits(13,weight:.medium)
+                                .help(weeklyQuota.detail(prefs: store.prefs))
+                        }
+                    }
+                    if let fiveQuota {
+                        HStack {
+                            Text("5 小时额度").foregroundStyle(.secondary)
+                            Spacer()
+                            Text(fiveQuota.summary).digits(13,weight:.medium)
+                                .help(fiveQuota.detail(prefs: store.prefs))
+                        }
+                    }
+                    Text("括号内按「我 / (我 + 对方)」金额占比估算个人已用额度。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
             }
             Divider()
             Text(other == nil ? "尚未收到对方的摘要，请确认双方已加入同一个房间或文件夹。" : "按各自电脑的日期和重置设置计算。未取得周期或单价时显示“—”。")

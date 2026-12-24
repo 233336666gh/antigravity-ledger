@@ -72,17 +72,21 @@ struct Dashboard: View {
 
     @ViewBuilder private func stats(_ report: Report) -> some View {
         let ready = store.checked != nil && store.snapshot.error == nil
+        let weeklyQuota = ready ? store.quotaUsage(for: .week, report: report) : nil
+        let fiveQuota = ready ? store.quotaUsage(for: .five, report: report) : nil
         HStack(spacing:14) {
             Tile(icon:"calendar",label:"周限额重置以来",value:ready ? (report.weekly.map { prefs.money($0) } ?? "待同步") : "—",
                  info:cycleText(for: .week, start: report.weeklyStart, amount: report.weekly),
+                 quota:weeklyQuota,
                  featured:true,
                  action:prefs.manualWeekly == nil ? prefs.group.label : "自定义") { sheet = .period(.week) }
-                .help("设置周限额重置时间 · " + (store.syncError?.message ?? prefs.periodTitle(for: .week)))
+                .help(weeklyQuota.map { $0.detail(prefs: prefs) + " · 点击设置重置时间" } ?? ("设置周限额重置时间 · " + (store.syncError?.message ?? prefs.periodTitle(for: .week))))
             Tile(icon:"clock.arrow.circlepath",label:"5h 限额重置以来",value:ready ? (report.fiveHour.map { prefs.money($0) } ?? "待同步") : "—",
                  info:cycleText(for: .five, start: report.fiveHourStart, amount: report.fiveHour),
+                 quota:fiveQuota,
                  accent:.mintInk,
                  action:prefs.manualFiveHour == nil ? "5 小时" : "自定义") { sheet = .period(.five) }
-                .help("设置 5 小时限额重置时间 · " + (store.syncError?.message ?? prefs.periodTitle(for: .five)))
+                .help(fiveQuota.map { $0.detail(prefs: prefs) + " · 点击设置重置时间" } ?? ("设置 5 小时限额重置时间 · " + (store.syncError?.message ?? prefs.periodTitle(for: .five))))
             Tile(icon:"sun.max.fill",label:"今日用量",value:ready ? prefs.money(report.today) : "—",
                  info:stamp(store.now,"M 月 d 日") + "  ·  \(number(report.today.count)) 次调用")
         }
@@ -341,7 +345,12 @@ struct Dashboard: View {
                 }.help("双人共享")
             }
             ToolbarItemGroup(placement:.primaryAction) {
-                ToolButton(icon:"arrow.clockwise",label:"刷新本地数据",active:store.loading) { Task { await store.refresh() } }.keyboardShortcut("r")
+                ToolButton(icon:"arrow.clockwise",label:"刷新本地数据",active:store.loading) {
+                    Task { await store.refresh() }
+                    if store.prefs.automatic && (store.prefs.manualWeekly == nil || store.prefs.manualFiveHour == nil) {
+                        Task { await store.sync() }
+                    }
+                }.keyboardShortcut("r")
                 ToolButton(icon:"calendar.badge.clock",label:"重置时间") { sheet = .period(.week) }
                 ToolButton(icon:store.hasUpdate ? "arrow.down.circle.fill" : "arrow.down.circle",label:store.hasUpdate ? "发现新版本" : "检查更新") { sheet = .update }
                 ToolButton(icon:"gearshape",label:"计价设置") { sheet = .pricing }.keyboardShortcut(",")

@@ -329,6 +329,16 @@ import Darwin
         updatingShare = false
     }
     var report: Report { Report(snapshot,prefs:prefs,now:now,scope:scope,accountFilter:accountFilter,events:accountEvents) }
+    func quotaUsage(for interval: IntervalKind, report: Report) -> QuotaUsage? {
+        QuotaUsage(
+            limit: prefs.limits[prefs.key(for: interval)],
+            interval: interval,
+            now: now,
+            manualStart: prefs.manualStart(for: interval),
+            myAmount: interval == .week ? report.weekly : report.fiveHour,
+            partnerUSD: interval == .week ? sharing.partner?.sinceResetUSD : sharing.partner?.fiveHourUSD
+        )
+    }
     var availableAccounts: [String] {
         var set = Set(prefs.accounts(in: snapshot, events: accountEvents))
         if let current = currentAccount, !current.isEmpty { set.insert(current) }
@@ -490,6 +500,6 @@ import Darwin
             prefs.manualStart(for: interval) == nil &&
             (prefs.limits[prefs.key(for: interval)].map { $0.end <= now && (attempt ?? .distantPast) < $0.end } ?? false)
         }
-        if elapsed > 1800 || expired { Task { await self.sync() } }
+        if elapsed > 300 || expired { Task { await self.sync() } }
     }
 }

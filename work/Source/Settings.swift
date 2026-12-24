@@ -87,13 +87,13 @@ struct PeriodView: View {
                         }
                         LabeledContent("下次重置", value: stamp(limit.end,"yyyy 年 M 月 d 日 HH:mm:ss"))
                         LabeledContent("时间来源",value:limit.startKind)
-                        if let fraction = limit.fraction { LabeledContent("本周期剩余额度",value:fraction.formatted(.percent.precision(.fractionLength(1)))) }
+                        if let fraction = limit.fraction { LabeledContent("本周期额度", value: "已用 \(QuotaUsage.percent(max(0, min(1, 1 - fraction))))（剩余 \(QuotaUsage.percent(fraction))）") }
                     } else {
                         Text("暂无有效重置时间。可在 Antigravity 查看下次重置时间，切换到“填下次重置”进行校准。")
                             .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                     }
                     Toggle("启动时和运行期间自动查询官方额度",isOn:$automatic)
-                    Text("通过官方 agy usage 查询，每 30 分钟及周期结束时刷新。账本不上传对话。")
+                    Text("通过官方 agy usage 查询，每 5 分钟及周期结束时刷新。账本不上传对话。")
                         .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 case .upcoming:
                     DatePicker("下次重置时间",selection:$upcoming,displayedComponents:[.date,.hourAndMinute]).datePickerStyle(.field)

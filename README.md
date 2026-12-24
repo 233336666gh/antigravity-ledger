@@ -8,7 +8,7 @@
 
 - `work/Source/` — 应用源码（Swift）
 - `work/Icon.swift`、`work/Ledger.icns`、`work/Ledger.iconset/` — 应用图标与生成脚本
-- `work/Info.plist` — 应用包信息（当前版本 `1.5`，build `14`）
+- `work/Info.plist` — 应用包信息（当前版本 `1.5.1`，build `15`）
 - `work/official.json` — 官方 `agy` CLI（1.6.1）的下载地址与 SHA-512 校验值
 - `work/compile.sh` — 编译 `Ledger` 可执行文件
 - `work/package.sh` — 打包并本地签名 `../outputs/Antigravity 账本.app`
