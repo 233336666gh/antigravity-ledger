@@ -38,6 +38,9 @@ func hex(_ values: [UInt8]) -> String { values.map { String(format:"%02x",$0) }.
         check(abs(normal.today.usd - (5*1.5 + 40*0.075 + 24*7.5)/1e6) < 1e-12,"cached and uncached prices")
         let missingPrice = Report(sample([call(midnight,22,name:"unpriced")]),prefs:prefs,now:time,scope:.all)
         check(!missingPrice.all.hasPrice && missingPrice.all.missing == 1,"unrecognized models excluded")
+        check(Rate.key("Gemini Carbon (High)") == "Gemini 4 Carbon" && Rate.key("Gemini Argon (Medium)") == "Gemini 4 Argon","carbon and argon alias mapping")
+        check(Rate.forCall(call(Date(timeIntervalSince1970: 1_798_000_000), 1, name: "Gemini Carbon (High)"), overrides: [:]) == Rate(4, 0.2, 20),"carbon rate after price change")
+        check(Rate.forCall(call(Date(timeIntervalSince1970: 1_795_000_000), 1, name: "Gemini Argon (High)"), overrides: [:]) == Rate(2, 0.1, 10),"argon rate before price change")
         let csv = CSV.make(normal.rows,prefs:prefs)
         check(csv.contains("'=secret title") && csv.contains("0.0001905000"),"CSV escaping and precision")
         let json = """

@@ -32,6 +32,8 @@ struct Rate: Codable, Equatable, Sendable {
         case "Gemini Hydrogen": return "Gemini 4 Hydrogen"
         case "Gemini 4 Helium": return "Gemini Helium"
         case "Gemini Neon": return "Gemini 4 Neon"
+        case "Gemini Carbon": return "Gemini 4 Carbon"
+        case "Gemini Argon": return "Gemini 4 Argon"
         case "Gemini 4 Titanium": return "Gemini Titanium"
         default: return base
         }
