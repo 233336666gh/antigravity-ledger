@@ -139,15 +139,53 @@ func composition(_ amount: Amount) -> [CostSlice] {
     return values
 }
 
+enum ModelPalette {
+    static let colors: [Color] = [
+        .brand,
+        .mintInk,
+        .lilac,
+        .orange,
+        Color(red: 0.90, green: 0.34, blue: 0.52),
+        .teal
+    ]
+    static func color(for model: String, index: Int = 0) -> Color {
+        switch model {
+        case "Gemini Helium": return .brand
+        case "Gemini 4 Neon": return .lilac
+        case "Gemini 4 Hydrogen": return .mintInk
+        case "Gemini 4 Carbon": return .orange
+        case "Gemini 4 Argon": return Color(red: 0.90, green: 0.34, blue: 0.52)
+        case "Gemini Titanium": return .teal
+        default: return colors[abs(index) % colors.count]
+        }
+    }
+}
+
+func cacheRateColor(_ rate: Double?) -> Color {
+    guard let rate else { return .secondary }
+    if rate >= 0.8 { return .mintInk }
+    if rate >= 0.5 { return .inkBlue }
+    return .orange
+}
+
 struct Breakdown: View {
     let amount: Amount
     let prefs: Preferences
     var heading = "费用构成"
+    var showCacheBadge = true
     var body: some View {
         let values = composition(amount)
         VStack(alignment:.leading,spacing:13) {
-            HStack(spacing:22) {
+            HStack(spacing:18) {
                 Text(heading).font(.system(size:14,weight:.semibold))
+                if showCacheBadge, let rate = amount.tokens.cacheHitRate {
+                    Text("缓存命中 \(QuotaUsage.percent(rate))")
+                        .font(.system(size:11,weight:.medium)).monospacedDigit()
+                        .foregroundStyle(cacheRateColor(rate))
+                        .padding(.horizontal,8).padding(.vertical,2)
+                        .background(cacheRateColor(rate).opacity(0.11), in:Capsule())
+                        .help("缓存读取 \(number(amount.tokens.read)) / 总输入 \(number(amount.tokens.promptTokens)) · 预计省 \(prefs.money(amount.saved))")
+                }
                 Spacer(minLength:0)
                 ForEach(values) { part in
                     HStack(spacing:6) {
@@ -169,6 +207,63 @@ struct Breakdown: View {
                     }.clipShape(Capsule())
                 } else { Capsule().fill(.secondary.opacity(0.12)) }
             }.frame(height:8)
+        }
+    }
+}
+
+struct ModelBreakdownBar: View {
+    let models: [ModelStat]
+    let prefs: Preferences
+    @Binding var selectedModel: String?
+    var body: some View {
+        let totalUSD = models.reduce(0) { $0 + $1.amount.usd }
+        VStack(alignment:.leading,spacing:12) {
+            GeometryReader { geometry in
+                let visible = models.filter { $0.amount.usd > 0 }
+                let width = max(0, geometry.size.width - CGFloat(max(0, visible.count - 1)) * 3)
+                if totalUSD > 0 {
+                    HStack(spacing:3) {
+                        ForEach(Array(visible.enumerated()), id:\.element.id) { idx, stat in
+                            let color = ModelPalette.color(for: stat.name, index: idx)
+                            let dimmed = selectedModel != nil && selectedModel != stat.name
+                            Rectangle()
+                                .fill(color.opacity(dimmed ? 0.25 : 1))
+                                .frame(width: max(2, width * stat.amount.usd / totalUSD))
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    selectedModel = (selectedModel == stat.name) ? nil : stat.name
+                                }
+                                .help("\(stat.name) · \(prefs.money(stat.amount))（\(QuotaUsage.percent(stat.shareOfUSD))）· \(number(stat.amount.count)) 次 · 命中 \(AnalyticsReport.percent(stat.amount.tokens.cacheHitRate))")
+                        }
+                    }.clipShape(Capsule())
+                } else {
+                    Capsule().fill(.secondary.opacity(0.12))
+                }
+            }.frame(height:8)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing:8) {
+                    ForEach(Array(models.enumerated()), id:\.element.id) { idx, stat in
+                        let color = ModelPalette.color(for: stat.name, index: idx)
+                        let active = selectedModel == stat.name
+                        Button {
+                            selectedModel = active ? nil : stat.name
+                        } label: {
+                            HStack(spacing:6) {
+                                Circle().fill(color).frame(width:8,height:8)
+                                Text(stat.name).font(.system(size:12,weight:active ? .semibold : .medium))
+                                Text(prefs.money(stat.amount)).digits(12,weight:.semibold)
+                                Text(QuotaUsage.percent(stat.shareOfUSD)).digits(11).foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal,9).padding(.vertical,4)
+                            .background(active ? color.opacity(0.16) : Color.secondary.opacity(0.07), in:Capsule())
+                            .overlay(Capsule().strokeBorder(active ? color.opacity(0.65) : Color.clear, lineWidth:1))
+                        }
+                        .buttonStyle(.plain)
+                        .help("点击筛选 \(stat.name)（再次点击取消）· \(number(stat.amount.count)) 次调用 · 缓存命中 \(AnalyticsReport.percent(stat.amount.tokens.cacheHitRate))")
+                    }
+                }
+            }
         }
     }
 }

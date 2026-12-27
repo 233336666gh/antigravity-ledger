@@ -7,6 +7,8 @@ struct Tokens: Equatable, Sendable {
     var output = 0
     var thinking = 0
     var total: Int { input + read + write + output }
+    var promptTokens: Int { input + read + write }
+    var cacheHitRate: Double? { promptTokens > 0 ? Double(read) / Double(promptTokens) : nil }
     static func += (l: inout Self, r: Self) {
         l.input += r.input; l.read += r.read; l.write += r.write
         l.output += r.output; l.thinking += r.thinking
@@ -60,9 +62,10 @@ struct Call: Identifiable, Sendable {
     let tokens: Tokens
 }
 
-struct Amount: Sendable {
+struct Amount: Sendable, Equatable {
     var tokens = Tokens()
     var input = 0.0, read = 0.0, write = 0.0, output = 0.0
+    var saved = 0.0
     var count = 0, missing = 0
     var usd: Double { input + read + write + output }
     var hasPrice: Bool { count == 0 || missing < count }
@@ -77,6 +80,7 @@ struct Amount: Sendable {
             read += Double(t.read) * rate.read / 1e6
             write += Double(t.write) * rate.write / 1e6
             output += Double(t.output) * rate.output / 1e6
+            saved += Double(t.read) * max(0, rate.input - rate.read) / 1e6
         }
     }
 }
@@ -369,7 +373,7 @@ struct Report: Sendable {
     let rows: [Row]
     let active: Int
     let dayStart: Date
-    init(_ snapshot: Snapshot, prefs: Preferences, now: Date, scope: Scope, accountFilter: AccountFilter = .all, events: AccountEventIndex = .empty, calendar: Calendar = .autoupdatingCurrent) {
+    init(_ snapshot: Snapshot, prefs: Preferences, now: Date, scope: Scope, accountFilter: AccountFilter = .all, modelFilter: String? = nil, events: AccountEventIndex = .empty, calendar: Calendar = .autoupdatingCurrent) {
         let wStart = prefs.start(for: .week, at: now)
         let fStart = prefs.start(for: .five, at: now)
         weeklyStart = wStart
@@ -388,8 +392,11 @@ struct Report: Sendable {
             case .unassigned:
                 filteredCalls = base.calls.filter { prefs.account(for: $0, conversationID: base.id, events: events) == nil }
             }
-            if accountFilter != .all && filteredCalls.isEmpty { return nil }
-            return Conversation(id: base.id, title: base.title, modified: base.modified, turns: base.turns, calls: filteredCalls, notes: base.notes)
+            let matchedCalls = modelFilter.map { target in
+                filteredCalls.filter { Rate.key($0.model) == target }
+            } ?? filteredCalls
+            if (accountFilter != .all || modelFilter != nil) && matchedCalls.isEmpty { return nil }
+            return Conversation(id: base.id, title: base.title, modified: base.modified, turns: base.turns, calls: matchedCalls, notes: base.notes)
         }
         let calls = chats.flatMap(\.calls)
         active = chats.filter { !$0.calls.isEmpty }.count

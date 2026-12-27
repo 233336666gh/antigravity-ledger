@@ -361,6 +361,12 @@ func hex(_ values: [UInt8]) -> String { values.map { String(format:"%02x",$0) }.
         check(await reader.load().calls.count == 1,"uncommitted records not counted")
         sql("COMMIT")
         check(await reader.load().calls.count == 2,"new committed call detected")
+        sql("PRAGMA wal_checkpoint(TRUNCATE)")
+        let afterCheckpoint = await reader.load()
+        check(afterCheckpoint.calls.count == 2 && !afterCheckpoint.warnings.contains(where: { $0.contains("test") }),"checkpointed WAL with empty -wal and active -shm reads cleanly")
+        sql("INSERT INTO steps VALUES(3,15,X'\(hex(timestamp+usage))')")
+        let afterPostCheckpointInsert = await reader.load()
+        check(afterPostCheckpointInsert.calls.count == 3 && !afterPostCheckpointInsert.warnings.contains(where: { $0.contains("test") }),"new committed call after WAL truncate detected")
         let activeLimit = Limit(end: time.addingTimeInterval(3600), fraction: 0.6)
         func priced(_ usd: Double) -> Amount {
             var a = Amount(); a.input = usd; a.count = usd > 0 ? 1 : 0; return a
@@ -385,6 +391,32 @@ func hex(_ values: [UInt8]) -> String { values.map { String(format:"%02x",$0) }.
         check(q9 != nil && abs((q9?.usedFraction ?? -1) - 0.4) < 1e-9 && q9?.myEstimatedFraction == nil,"quota usage keeps used fraction when local calls unpriced")
         let q1Detail = q1?.detail(prefs: Preferences()) ?? ""
         check(q1Detail.contains("已用") && q1Detail.contains("自己约用"),"quota usage detail includes used and personal estimate")
+        // Cache hit rate, savings, modelFilter, and AnalyticsReport
+        check(Tokens(input: 10, read: 90, write: 0, output: 5).cacheHitRate == 0.9,"tokens cacheHitRate computes read / promptTokens")
+        check(Tokens(input: 0, read: 0, write: 0, output: 12).cacheHitRate == nil,"tokens cacheHitRate nil when no prompt tokens")
+        let cachedCall = Call(id: "c1", source: "s1", agent: "a", time: time, model: "Gemini Helium (High)", tokens: Tokens(input: 100_000, read: 900_000, write: 0, output: 10_000))
+        let neonCall = Call(id: "c2", source: "s2", agent: "a", time: time.addingTimeInterval(-3600), model: "Gemini Neon (High)", tokens: Tokens(input: 200_000, read: 200_000, write: 0, output: 20_000))
+        let carbonCall = Call(id: "c3", source: "s3", agent: "a", time: time.addingTimeInterval(-86400), model: "Gemini Carbon (High)", tokens: Tokens(input: 300_000, read: 100_000, write: 0, output: 10_000))
+        let cachedAmt = Amount([cachedCall], rates: [:])
+        check(abs(cachedAmt.saved - 0.9 * (1.5 - 0.075)) < 1e-9,"amount saved calculates cache savings accurately")
+        let analyticsSnap = Snapshot(conversations: [
+            Conversation(id: "convA", title: "A", modified: time, turns: [], calls: [cachedCall], notes: []),
+            Conversation(id: "convB", title: "B", modified: time, turns: [], calls: [neonCall], notes: []),
+            Conversation(id: "convC", title: "C", modified: time, turns: [], calls: [carbonCall], notes: [])
+        ])
+        let filteredByModel = Report(analyticsSnap, prefs: Preferences(), now: time, scope: .all, modelFilter: "Gemini 4 Neon", calendar: calendar)
+        check(filteredByModel.all.count == 1 && filteredByModel.rows.count == 1 && filteredByModel.rows[0].id == "convB","report modelFilter isolates chosen canonical model")
+        let aAll = AnalyticsReport(analyticsSnap, prefs: Preferences(), now: time, scope: .all, modelFilter: "Gemini 4 Neon", calendar: calendar)
+        let shareSum = aAll.models.reduce(0.0) { $0 + $1.shareOfUSD }
+        check(aAll.models.count == 3 && abs(shareSum - 1.0) < 1e-9,"analytics keeps all models for comparison and shares sum to 1")
+        check(aAll.filteredTotal.count == 1 && !aAll.isHourly && aAll.buckets.count == 14,"analytics all scope uses 14 daily buckets and filters total")
+        let aUnfiltered = AnalyticsReport(analyticsSnap, prefs: Preferences(), now: time, scope: .all, calendar: calendar)
+        let expectedMean = (0.9 + 0.5 + 0.25) / 3.0
+        check(abs((aUnfiltered.cache.meanConversationRate ?? 0) - expectedMean) < 1e-9,"analytics meanConversationRate")
+        check(abs((aUnfiltered.cache.medianConversationRate ?? 0) - 0.5) < 1e-9,"analytics medianConversationRate")
+        check(aUnfiltered.cache.buckets.reduce(0) { $0 + $1.count } == aUnfiltered.cache.activeConversationCount && aUnfiltered.cache.activeConversationCount == 3,"analytics cache distribution buckets sum to active count")
+        let aToday = AnalyticsReport(analyticsSnap, prefs: Preferences(), now: time, scope: .today, calendar: calendar)
+        check(aToday.isHourly && aToday.buckets.count >= 1,"analytics today scope uses hourly buckets")
         if CommandLine.arguments.contains("--real") {
             let source = LocalReader()
             let actual = await source.load(force:true)

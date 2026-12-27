@@ -15,6 +15,7 @@ import Darwin
     private var attempt: Date?
     var scope = Scope.weekly
     var accountFilter = AccountFilter.all
+    var modelFilter: String? = nil
     private(set) var currentAccount: String?
     private(set) var accountEvents = AccountEventIndex.empty
     private(set) var hookInstalled = AccountHook.isInstalled()
@@ -328,14 +329,25 @@ import Darwin
         sharing = ShareResult(issue:issue)
         updatingShare = false
     }
-    var report: Report { Report(snapshot,prefs:prefs,now:now,scope:scope,accountFilter:accountFilter,events:accountEvents) }
+    var report: Report { Report(snapshot,prefs:prefs,now:now,scope:scope,accountFilter:accountFilter,modelFilter:modelFilter,events:accountEvents) }
+    var analytics: AnalyticsReport { AnalyticsReport(snapshot,prefs:prefs,now:now,scope:scope,accountFilter:accountFilter,modelFilter:modelFilter,events:accountEvents) }
+    var availableModels: [String] {
+        let grouped = Dictionary(grouping: snapshot.calls) { Rate.key($0.model) }
+        return grouped.map { key, calls in (key, Amount(calls, rates: prefs.rates)) }
+            .sorted { a, b in
+                if a.1.usd != b.1.usd { return a.1.usd > b.1.usd }
+                if a.1.count != b.1.count { return a.1.count > b.1.count }
+                return a.0 < b.0
+            }
+            .map(\.0)
+    }
     func quotaUsage(for interval: IntervalKind, report: Report) -> QuotaUsage? {
         QuotaUsage(
             limit: prefs.limits[prefs.key(for: interval)],
             interval: interval,
             now: now,
             manualStart: prefs.manualStart(for: interval),
-            myAmount: interval == .week ? report.weekly : report.fiveHour,
+            myAmount: modelFilter == nil ? (interval == .week ? report.weekly : report.fiveHour) : nil,
             partnerUSD: interval == .week ? sharing.partner?.sinceResetUSD : sharing.partner?.fiveHourUSD
         )
     }

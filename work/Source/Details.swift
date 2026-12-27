@@ -91,6 +91,10 @@ struct Details: View {
                     Breakdown(amount:row.amount,prefs:prefs)
                     HStack {
                         Text("\(row.amount.count) 次调用  ·  \(number(row.amount.tokens.total)) Token")
+                        if let rate = row.amount.tokens.cacheHitRate {
+                            Text("·  命中 \(QuotaUsage.percent(rate))（省约 \(prefs.money(row.amount.saved))）")
+                                .foregroundStyle(cacheRateColor(rate))
+                        }
                         Spacer()
                         Text("输出含 \(number(row.amount.tokens.thinking)) 思考 Token")
                     }.foregroundStyle(.secondary).font(.callout)
@@ -124,7 +128,7 @@ struct Details: View {
                                     Text(number(a.tokens.output)).frame(width:74,alignment:.trailing)
                                     Text(a.count == 0 ? "无用量记录" : prefs.money(a,precise:true)).fontWeight(.medium).frame(width:112,alignment:.trailing)
                                 }.digits(12.5).padding(.horizontal,14).frame(height:49)
-                                    .help(section.calls.first?.model ?? "").textSelection(.enabled)
+                                    .help((section.calls.first?.model ?? "") + (a.tokens.cacheHitRate.map { " · 缓存命中 \(QuotaUsage.percent($0))" } ?? "")).textSelection(.enabled)
                                 Divider().padding(.horizontal,14).opacity(0.5)
                             }
                         }

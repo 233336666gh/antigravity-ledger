@@ -64,17 +64,19 @@ private struct Signature: Equatable {
 
 private final class Database {
     let handle: OpaquePointer
-    init(_ url: URL) throws {
+    let immutable: Bool
+    init(_ url: URL, allowImmutable: Bool = true) throws {
         var db: OpaquePointer?
-        let signatures = Signature.files(url)
-        // An idle DB with no journal can be read without creating sidecar files.
-        // Use SQLite's normal read transaction to see committed WAL frames on live DBs.
-        let idle = signatures.dropFirst().allSatisfy { ($0.size ?? 0) == 0 }
+        let sidecars = ["-wal", "-shm", "-journal"].map { Signature(URL(fileURLWithPath: url.path + $0)) }
+        // Only treat a DB as immutable when no WAL/SHM/journal sidecar files exist at all.
+        // Live WAL DBs can have a 0-byte -wal alongside an active 32 KB -shm after checkpoint.
+        let idle = allowImmutable && sidecars.allSatisfy { $0.inode == nil }
         let uri = url.absoluteString + (idle ? "?mode=ro&immutable=1" : "?mode=ro")
         let status = sqlite3_open_v2(uri, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI | SQLITE_OPEN_NOMUTEX, nil)
         guard status == SQLITE_OK, let db else { sqlite3_close(db); throw ReadFailure.database }
         handle = db
-        sqlite3_busy_timeout(db, 450)
+        immutable = idle
+        sqlite3_busy_timeout(db, 2000)
         sqlite3_exec(db, "PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; BEGIN", nil, nil, nil)
     }
     deinit { sqlite3_close(handle) }
@@ -141,8 +143,8 @@ actor LocalReader {
         return entries
     }
 
-    private func readPart(_ url: URL) throws -> Part {
-        let db = try Database(url)
+    private func readPart(_ url: URL, allowImmutable: Bool = true) throws -> (Part, Bool) {
+        let db = try Database(url, allowImmutable: allowImmutable)
         var result = Part()
         var malformed = 0
         try db.rows("SELECT idx, step_type, metadata FROM steps ORDER BY idx") { row in
@@ -179,20 +181,33 @@ actor LocalReader {
                 return !needed.isSubset(of:result.names.keys)
             }
         }
-        return result
+        return (result, db.immutable)
     }
 
     private func part(_ url: URL, force: Bool) throws -> Part {
-        for _ in 0..<2 {
+        var allowImmutable = true
+        var lastError: Error = ReadFailure.busy
+        for attempt in 0..<2 {
             let signature = Signature.files(url)
-            if !force, let (old,cached) = cache[url], old == signature { return cached }
-            let result = try readPart(url)
-            if Signature.files(url) == signature {
-                cache[url] = (signature,result)
-                return result
+            if !force, attempt == 0, let (old, cached) = cache[url], old == signature { return cached }
+            do {
+                let (result, usedImmutable) = try readPart(url, allowImmutable: allowImmutable)
+                let unchanged = Signature.files(url) == signature
+                if !usedImmutable || unchanged {
+                    cache[url] = (signature, result)
+                    return result
+                }
+                allowImmutable = false
+            } catch {
+                lastError = error
+                if allowImmutable {
+                    allowImmutable = false
+                    continue
+                }
+                throw error
             }
         }
-        throw ReadFailure.busy
+        throw lastError
     }
 
     func load(force: Bool = false) -> Snapshot {

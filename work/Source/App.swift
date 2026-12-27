@@ -17,13 +17,13 @@ import UniformTypeIdentifiers
 #endif
 
 enum Sheet: Identifiable {
-    case period(IntervalKind), pricing, sharing, update, detail(Row)
+    case period(IntervalKind), pricing, sharing, update, stats, detail(Row)
     var id: String {
-        switch self { case .sharing: "sharing"; case .period(let k): "period-" + k.rawValue; case .pricing: "prices"; case .update: "update"; case .detail(let row): row.id }
+        switch self { case .sharing: "sharing"; case .period(let k): "period-" + k.rawValue; case .pricing: "prices"; case .update: "update"; case .stats: "stats"; case .detail(let row): row.id }
     }
 }
 enum Order: String, CaseIterable {
-    case price = "费用最高", time = "最近调用", count = "调用最多", tokens = "Token 最多"
+    case price = "费用最高", time = "最近调用", count = "调用最多", tokens = "Token 最多", cacheHit = "缓存命中最高"
 }
 struct Dashboard: View {
     @State private var store = Store()
@@ -34,6 +34,7 @@ struct Dashboard: View {
     @State private var expanded = false
     @State private var addingAccount = false
     @State private var newAccountName = ""
+    @State private var breakdownMode = 0
     @FocusState private var focused: Bool
     @Environment(\.scenePhase) private var phase
     private var prefs: Preferences { store.prefs }
@@ -47,6 +48,10 @@ struct Dashboard: View {
             case .price: if a.value != b.value { return a.value > b.value }
             case .count: if a.amount.count != b.amount.count { return a.amount.count > b.amount.count }
             case .tokens: if a.amount.tokens.total != b.amount.tokens.total { return a.amount.tokens.total > b.amount.tokens.total }
+            case .cacheHit:
+                let ra = a.amount.tokens.cacheHitRate ?? -1
+                let rb = b.amount.tokens.cacheHitRate ?? -1
+                if ra != rb { return ra > rb }
             default: break
             }
             return (a.chat.last ?? .distantPast) > (b.chat.last ?? .distantPast)
@@ -90,8 +95,49 @@ struct Dashboard: View {
             Tile(icon:"sun.max.fill",label:"今日用量",value:ready ? prefs.money(report.today) : "—",
                  info:stamp(store.now,"M 月 d 日") + "  ·  \(number(report.today.count)) 次调用")
         }
-        if ready && report.selected.count > 0 {
-            Breakdown(amount:report.selected,prefs:prefs,heading:store.scope.rawValue + "费用构成").padding(.horizontal,20).padding(.vertical,16).panel()
+        if ready {
+            let analytics = store.analytics
+            if report.selected.count > 0 || !analytics.models.isEmpty {
+                VStack(alignment:.leading,spacing:12) {
+                    HStack(spacing:10) {
+                        Picker("视图",selection:$breakdownMode) {
+                            Text("费用构成").tag(0)
+                            Text("按模型").tag(1)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width:168)
+                        if let model = store.modelFilter {
+                            Button { store.modelFilter = nil } label: {
+                                HStack(spacing:4) {
+                                    Text(model).lineLimit(1)
+                                    Image(systemName:"xmark.circle.fill").font(.system(size:10))
+                                }
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(Color.inkBlue)
+                                .padding(.horizontal,8).padding(.vertical,3)
+                                .background(Color.brand.opacity(0.1),in:Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .help("点击清除模型筛选")
+                        }
+                        Spacer()
+                        Button { sheet = .stats } label: {
+                            Label("详细图表",systemImage:"chart.bar.xaxis")
+                                .font(.system(size:12,weight:.medium))
+                                .foregroundStyle(Color.inkBlue)
+                        }
+                        .buttonStyle(.plain)
+                        .help("打开详细统计图表（⌘I）")
+                    }
+                    if breakdownMode == 0 {
+                        Breakdown(amount:report.selected,prefs:prefs,heading:store.scope.rawValue + "费用构成")
+                    } else {
+                        ModelBreakdownBar(models:analytics.models,prefs:prefs,selectedModel:$store.modelFilter)
+                    }
+                }
+                .padding(.horizontal,20).padding(.vertical,14).panel()
+            }
         }
     }
     var body: some View {
@@ -264,7 +310,9 @@ struct Dashboard: View {
                 HStack(spacing:8) {
                     let missing = rows.filter { $0.chat.calls.isEmpty }.count
                     let usable = rows.count - missing
-                    Text("\(usable) 个对话" + (missing > 0 ? "  ·  \(missing) 条无用量明细" : ""))
+                    let rates = rows.compactMap { $0.amount.tokens.cacheHitRate }
+                    let meanRate: Double? = rates.isEmpty ? nil : rates.reduce(0, +) / Double(rates.count)
+                    Text("\(usable) 个对话" + (missing > 0 ? "  ·  \(missing) 条无用量明细" : "") + (meanRate != nil ? "  ·  对话平均命中 \(AnalyticsReport.percent(meanRate))" : ""))
                     Spacer()
                     Text("列表合计")
                     let total = Amount(rows.flatMap(\.chat.calls),rates:prefs.rates)
@@ -334,6 +382,28 @@ struct Dashboard: View {
                 .help("按账号筛选用量")
             }
             ToolbarItem(placement:.primaryAction) {
+                Menu {
+                    Button { store.modelFilter = nil } label: {
+                        if store.modelFilter == nil { Label("全部模型", systemImage: "checkmark") }
+                        else { Text("全部模型") }
+                    }
+                    let models = store.availableModels
+                    if !models.isEmpty { Divider() }
+                    ForEach(models, id: \.self) { name in
+                        Button { store.modelFilter = name } label: {
+                            if store.modelFilter == name { Label(name, systemImage: "checkmark") }
+                            else { Text(name) }
+                        }
+                    }
+                } label: {
+                    Label(store.modelFilter ?? "全部模型", systemImage: store.modelFilter == nil ? "cpu" : "cpu.fill")
+                        .labelStyle(.titleAndIcon)
+                        .lineLimit(1)
+                        .frame(maxWidth: 150)
+                }
+                .help("按模型筛选用量")
+            }
+            ToolbarItem(placement:.primaryAction) {
                 Picker("币种",selection:$store.prefs.cny) {
                     Text("¥ 人民币").tag(true)
                     Text("$ 美元").tag(false)
@@ -351,6 +421,7 @@ struct Dashboard: View {
                         Task { await store.sync() }
                     }
                 }.keyboardShortcut("r")
+                ToolButton(icon:"chart.bar.xaxis",label:"统计图表") { sheet = .stats }.keyboardShortcut("i")
                 ToolButton(icon:"calendar.badge.clock",label:"重置时间") { sheet = .period(.week) }
                 ToolButton(icon:store.hasUpdate ? "arrow.down.circle.fill" : "arrow.down.circle",label:store.hasUpdate ? "发现新版本" : "检查更新") { sheet = .update }
                 ToolButton(icon:"gearshape",label:"计价设置") { sheet = .pricing }.keyboardShortcut(",")
@@ -362,6 +433,7 @@ struct Dashboard: View {
             case .period(let kind): PeriodView(store:store, initialKind:kind)
             case .pricing: PricingView(store:store)
             case .update: UpdateView(store:store)
+            case .stats: StatsView(store:store)
             case .detail(let row):
                 Details(row:row,prefs:prefs,scope:store.scope,
                         accountLabel:prefs.accountSummary(for: row.chat, events: store.accountEvents),
@@ -410,6 +482,7 @@ struct Dashboard: View {
                     Button("同步或设置重置时间") { sheet = .period(isFive ? .five : .week) }
                 } else if !query.isEmpty { Button("清除搜索") { query = "" } }
                 else if store.accountFilter != .all { Button("查看全部账号") { store.accountFilter = .all } }
+                else if store.modelFilter != nil { Button("查看全部模型") { store.modelFilter = nil } }
                 else if store.scope != .all { Button("查看全部对话") { store.scope = .all } }
             }
             Spacer()
@@ -439,12 +512,13 @@ struct Dashboard: View {
         }.padding(.horizontal,20).frame(height:62)
     }
     private var columns: some View {
-        HStack(spacing:14) {
+        HStack(spacing:12) {
             Text("对话 / 模型").frame(maxWidth:.infinity,alignment:.leading)
-            column("最近调用",.time,138,.leading)
-            column("调用次数",.count,80,.trailing)
-            column("Token 总量",.tokens,116,.trailing)
-            column("估算费用",.price,120,.trailing)
+            column("最近调用",.time,126,.leading)
+            column("调用次数",.count,68,.trailing)
+            column("Token 总量",.tokens,104,.trailing)
+            column("缓存命中",.cacheHit,76,.trailing)
+            column("估算费用",.price,108,.trailing)
             Color.clear.frame(width:14)
         }.font(.system(size:12,weight:.medium)).foregroundStyle(.secondary)
             .padding(.horizontal,20).frame(height:32).background(.secondary.opacity(0.055))
@@ -473,14 +547,15 @@ enum CSV {
             let safe = "=+-@\t\r\n".contains(text.first ?? " ") ? "'" + text : text
             return "\"" + safe.replacingOccurrences(of:"\"",with:"\"\"") + "\""
         }
-        var result = "\u{feff}对话,编号,模型,最近调用（本地时间）,次数,输入,缓存读取,缓存写入,输出（含思考）,思考,估算美元,估算人民币,参考汇率,备注\r\n"
+        var result = "\u{feff}对话,编号,模型,最近调用（本地时间）,次数,输入,缓存读取,缓存写入,输出（含思考）,思考,估算美元,估算人民币,参考汇率,缓存命中率,备注\r\n"
         for row in rows {
             let a = row.amount, t = a.tokens, c = row.chat
             let known = a.count > 0 && a.hasPrice
             let notes = c.notes + (a.missing > 0 ? ["\(a.missing) 次未计价"] : [])
+            let hitRate = t.cacheHitRate.map { String(format:"%.1f%%", $0 * 100) } ?? ""
             var line = [field(c.title),field(c.id),field(c.models.joined(separator:" / ")),c.calls.last.map { stamp($0.time,"yyyy-MM-dd HH:mm:ss") } ?? ""]
             line += [a.count,t.input,t.read,t.write,t.output,t.thinking].map { a.count == 0 ? "" : String($0) }
-            line += [known ? String(format:"%.10f",a.usd) : "",known ? String(format:"%.10f",a.usd*prefs.exchange) : "",decimal(prefs.exchange),field(notes.joined(separator:" · "))]
+            line += [known ? String(format:"%.10f",a.usd) : "",known ? String(format:"%.10f",a.usd*prefs.exchange) : "",decimal(prefs.exchange),hitRate,field(notes.joined(separator:" · "))]
             result += line.joined(separator:",") + "\r\n"
         }
         return result
@@ -500,7 +575,7 @@ struct ChatRow: View {
         let empty = chat.calls.isEmpty
         let tint: Color = empty ? .secondary : .inkBlue
         Button(action:select) {
-            HStack(spacing:14) {
+            HStack(spacing:12) {
                 HStack(spacing:11) {
                     Image(systemName:empty ? "archivebox" : (chat.children > 0 ? "bubble.left.and.bubble.right.fill" : "bubble.left.fill"))
                         .font(.system(size:15)).foregroundStyle(tint)
@@ -523,12 +598,18 @@ struct ChatRow: View {
                     }
                 }.frame(maxWidth:.infinity,alignment:.leading)
                 Text(chat.calls.last.map { stamp($0.time,"MM/dd  HH:mm:ss") } ?? "—")
-                    .digits(12.5).foregroundStyle(.secondary).frame(width:138,alignment:.leading)
-                Text(empty ? "—" : number(row.amount.count)).digits().frame(width:80,alignment:.trailing)
-                Text(empty ? "—" : number(row.amount.tokens.total)).digits().frame(width:116,alignment:.trailing)
+                    .digits(12.5).foregroundStyle(.secondary).frame(width:126,alignment:.leading)
+                Text(empty ? "—" : number(row.amount.count)).digits().frame(width:68,alignment:.trailing)
+                Text(empty ? "—" : number(row.amount.tokens.total)).digits().frame(width:104,alignment:.trailing)
+                let hitRate = row.amount.tokens.cacheHitRate
+                Text(empty ? "—" : AnalyticsReport.percent(hitRate))
+                    .digits(12.5, weight: hitRate != nil ? .medium : .regular)
+                    .foregroundStyle(empty ? Color.secondary : cacheRateColor(hitRate))
+                    .frame(width:76,alignment:.trailing)
+                    .help(hitRate != nil ? "缓存读取 \(number(row.amount.tokens.read)) / 总输入 \(number(row.amount.tokens.promptTokens)) · 缓存省约 \(prefs.money(row.amount.saved))" : "无输入 Token")
                 Text(empty ? "无法计价" : prefs.money(row.amount)).digits(empty ? 12 : 15,weight:empty ? .regular : .semibold)
                     .foregroundStyle(empty ? Color.secondary : .primary).lineLimit(1).minimumScaleFactor(0.7)
-                    .frame(width:120,alignment:.trailing)
+                    .frame(width:108,alignment:.trailing)
                 Image(systemName:"chevron.right").font(.system(size:11,weight:.medium))
                     .foregroundStyle(hover ? .inkBlue : Color.secondary.opacity(0.6)).frame(width:14)
             }

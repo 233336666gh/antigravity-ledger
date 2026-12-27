@@ -21,7 +21,14 @@ if test -f share-link.local; then
 fi
 cp Ledger "$app/Contents/MacOS/"
 if ! test -e "$app/Contents/Helpers/agy"; then
- cp -c agy "$app/Contents/Helpers/agy"
+  if test -f agy; then
+    cp -c agy "$app/Contents/Helpers/agy"
+  elif test -x "$dest/Contents/Helpers/agy"; then
+    cp -c "$dest/Contents/Helpers/agy" "$app/Contents/Helpers/agy"
+  else
+    echo "Missing agy binary (neither work/agy nor $dest/Contents/Helpers/agy found)" >&2
+    exit 1
+  fi
 fi
 xattr -d com.apple.FinderInfo "$app" 2>/dev/null || true
 codesign --force --sign - "$app"
